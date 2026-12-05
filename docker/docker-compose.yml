@@ -1,19 +1,39 @@
 # docker-compose.yml for rebrickable-storage
+#
+#   1. Create a .env file next to this file:
+#        APP_DATA_LOCATION=/srv/appdata
+#        COOKIE_SECRET_KEY=<output of: python -c "import secrets; print(secrets.token_urlsafe(32))">
+#        ADMIN_USERS=your_username          # who may update shared BrickArchitect data
+#   2. docker compose up -d
+#
+# Use a version tag (e.g. dvpfig/rebrickable-storage:0.11.0) to pin a release,
+# or :latest to always get the newest published release.
 
 services:
   rebrickable-storage:
-    image: dvpfig/rebrickable-storage:latest 
+    image: dvpfig/rebrickable-storage:latest
     container_name: rebrickable-storage
-    restart: unless-stopped 
+    restart: unless-stopped
     ports:
-      - "8501:8501" # Map container port 8501 to host port 8501 for Streamlit
+      - "8501:8501"
     environment:
-      #- PUID=${PUID}
-      #- PGID=${PGID}
-      #- TZ=${TZ}
-      # Add any environment variables your Streamlit app requires
       - STREAMLIT_SERVER_PORT=8501
       - STREAMLIT_SERVER_ADDRESS=0.0.0.0
+      - APP_ENV=production
+      # Signs the login cookies - keep it secret and stable (changing it logs everybody out)
+      - COOKIE_SECRET_KEY=${COOKIE_SECRET_KEY:?set COOKIE_SECRET_KEY in .env}
+      - COOKIE_NAME=${COOKIE_NAME:-rebrickable_storage_cookie}
+      - COOKIE_EXPIRY_DAYS=${COOKIE_EXPIRY_DAYS:-30}
+      - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-90}
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-1.0}
+      # Comma separated usernames allowed to change shared resources
+      # (mapping database, custom mapping rules, colors). Empty = all except "demo".
+      - ADMIN_USERS=${ADMIN_USERS:-}
+      # Set to false to not create the public demo/demo123 account on first start
+      - CREATE_DEMO_USER=${CREATE_DEMO_USER:-true}
+      # Brute-force protection
+      - MAX_LOGIN_ATTEMPTS=${MAX_LOGIN_ATTEMPTS:-5}
+      - LOGIN_LOCKOUT_MINUTES=${LOGIN_LOCKOUT_MINUTES:-15}
     volumes:
       - ${APP_DATA_LOCATION}/rebrickable-storage/user_data:/app/user_data
       - ${APP_DATA_LOCATION}/rebrickable-storage/cache:/app/cache

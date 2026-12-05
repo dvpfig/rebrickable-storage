@@ -1,0 +1,39 @@
+# Keep the Docker build context small and free of secrets / user data.
+# Runtime data is mounted as volumes (see docker/docker-compose.yml).
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Runtime data (mounted at /app/user_data, /app/cache, /app/resources)
+user_data/
+cache/
+resources/
+
+# Python / tooling
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editors, OS, VCS
+.git/
+.github/
+.vscode/
+.idea/
+.kiro/
+.devcontainer/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Development-only material
+plans/
+tools/
+test_files/
+test_user_data/
+test_my_account_data/
+docs/*.html

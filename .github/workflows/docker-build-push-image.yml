@@ -32,6 +32,13 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
+      # Release tag "v0.11.0" -> image tags "0.11.0" and "latest"
+      - name: Compute image tags
+        id: tags
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "tags=dvpfig/rebrickable-storage:latest,dvpfig/rebrickable-storage:${VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
         id: push
         uses: docker/build-push-action@3b5e8027fcad23fda98b2e3ac259d8d67585f671
@@ -39,4 +46,4 @@ jobs:
           context: .
           file: ./Dockerfile
           push: true
-          tags: dvpfig/rebrickable-storage:latest
+          tags: ${{ steps.tags.outputs.tags }}
