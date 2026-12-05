@@ -1,7 +1,28 @@
-# core/paths.py
+# core/infrastructure/paths.py
+import re
 import streamlit as st
 from pathlib import Path
 import os
+
+
+def _dir_from_env(var: str, default: Path) -> Path:
+    """Optional absolute/relative directory override from the environment."""
+    value = os.getenv(var, "").strip()
+    return Path(value).expanduser().resolve() if value else default
+
+
+def safe_filename(name: str, default: str = "upload.csv") -> str:
+    """
+    Reduce a user supplied file name to a safe base name.
+
+    Directory components are dropped ("../../x.csv" -> "x.csv"), characters
+    outside letters/digits/space/._-()[] are replaced and leading dots are
+    removed so uploads can never escape the user's folder or create hidden
+    files.
+    """
+    base = Path(str(name).replace("\\", "/")).name
+    base = re.sub(r"[^\w .\-()\[\]]", "_", base).strip().lstrip(".")
+    return base[:120] or default
 
 class Paths:
     """
@@ -18,19 +39,17 @@ class Paths:
         except NameError:
             self.root = Path(os.getcwd()).resolve()
 
-        self.global_cache_dir = self.root / "cache"
+        # Data folders (overridable for custom deployments)
+        self.global_cache_dir = _dir_from_env("RBS_CACHE_DIR", self.root / "cache")
         self.cache_images = self.global_cache_dir / "images"
         self.cache_images_rb = self.global_cache_dir / "images_rb"
         self.cache_labels = self.global_cache_dir / "labels"
         self.cache_set_inventories = self.global_cache_dir / "set_inventories"
-        self.resources_dir = self.root / "resources"
-        self.user_data_dir = self.root / "user_data"
+        self.resources_dir = _dir_from_env("RBS_RESOURCES_DIR", self.root / "resources")
+        self.user_data_dir = _dir_from_env("RBS_USER_DATA_DIR", self.root / "user_data")
 
-        # Use helper function to find latest mapping file
-        from core.external.ba_part_mappings import find_latest_mapping_file
-        latest_mapping = find_latest_mapping_file(self.resources_dir)
-        # mapping_path may be None when no mapping file exists yet
-        self.mapping_path = latest_mapping
+        self._mapping_checked_at = 0.0
+        self._mapping_path = None
 
         self.colors_path = self.resources_dir / "colors.csv"
 
@@ -107,6 +126,21 @@ class Paths:
 
 
     @property
+    def mapping_path(self):
+        """
+        Latest ``base_part_mapping_YYYY-MM-DD.xlsx`` (or None). Re-checked at
+        most every 30 s, so a BrickArchitect sync done in one session is
+        picked up by all other sessions too.
+        """
+        import time
+        now = time.monotonic()
+        if self._mapping_path is None or now - self._mapping_checked_at > 30:
+            from core.external.ba_part_mappings import find_latest_mapping_file
+            self._mapping_path = find_latest_mapping_file(self.resources_dir)
+            self._mapping_checked_at = now
+        return self._mapping_path
+
+    @property
     def has_mapping(self) -> bool:
         """Check if a valid mapping file is available."""
         return self.mapping_path is not None
@@ -127,7 +161,7 @@ def show_missing_mapping_error(stop: bool = True):
         "**'🔄 Sync latest Parts from BrickArchitect' → 'Get full list of BA parts'**."
     )
     st.page_link(
-        "pages/3_My_Collection_Parts.py",
+        "app_pages/3_My_Collection_Parts.py",
         label="📦 Go to My Collection - Parts",
         icon="➡️",
     )
@@ -157,65 +191,101 @@ def init_paths() -> Paths:
         return Paths()
 
 
-def save_uploadedfiles(uploadedfiles_list, user_collection_dir: Path):
+def save_uploadedfiles(uploadedfiles_list, user_collection_dir: Path) -> list:
     """
-    Save uploaded files to user's collection directory.
-    
-    Args:
-        uploadedfiles_list: List of Streamlit UploadedFile objects
-        user_collection_dir: Path to user's collection directory
-        
+    Save uploaded files to the user's collection directory.
+
+    File names are sanitised; an existing file with the same name is
+    replaced (this is how a parts list is updated).
+
     Returns:
-        Streamlit success message or None if no files
+        List of saved file names.
     """
-    if uploadedfiles_list:
-        for uploadedfile in uploadedfiles_list:
-            with open(os.path.join(user_collection_dir,uploadedfile.name),"wb") as f:
-                f.write(uploadedfile.getbuffer())
-        return st.success("Saved files to user collection!")
-    else:
-        return
-        
+    saved = []
+    user_collection_dir.mkdir(parents=True, exist_ok=True)
+    for uploadedfile in uploadedfiles_list or []:
+        name = safe_filename(uploadedfile.name)
+        target = (user_collection_dir / name).resolve()
+        if target.parent != user_collection_dir.resolve():
+            continue
+        target.write_bytes(uploadedfile.getbuffer())
+        saved.append(name)
+    return saved
+
+
+def clear_collection_caches() -> None:
+    """Clear only the caches that depend on the user's collection files."""
+    from core.data import preprocess
+    for fn in (preprocess.load_collection_files, preprocess._get_collection_parts_cached):
+        try:
+            fn.clear()
+        except Exception:
+            pass
+
+
+def _delete_file(csv_file: Path) -> bool:
+    try:
+        os.remove(csv_file)
+        return True
+    except PermissionError:
+        # On Windows, cached file handles may hold the file open.
+        import gc
+        gc.collect()
+        try:
+            os.remove(csv_file)
+            return True
+        except PermissionError:
+            return False
+    except FileNotFoundError:
+        return True
+
+
+@st.dialog("🗑️ Delete collection files")
+def _confirm_delete_collection_files(paths_to_delete):
+    st.markdown(f"Delete **{len(paths_to_delete)}** parts list file(s)? This cannot be undone.")
+    for p in paths_to_delete:
+        st.caption(f"• {Path(p).name}")
+    c1, c2 = st.columns(2)
+    if c1.button("Delete", type="primary", width="stretch"):
+        failed = [Path(p).name for p in paths_to_delete if not _delete_file(Path(p))]
+        clear_collection_caches()
+        # Pickup lists built from the old collection are outdated
+        st.session_state["collection_df"] = None
+        st.session_state.pop("collection_files_selected", None)
+        from ui.feedback import flash
+        if failed:
+            flash(f"Could not delete: {', '.join(failed)} (file in use, reload and retry)", "error")
+        else:
+            flash(f"Deleted {len(paths_to_delete)} file(s).")
+        st.rerun()
+    if c2.button("Cancel", width="stretch"):
+        st.rerun()
+
+
 def manage_default_collection(user_collection_dir: Path):
     """
-    Display UI for managing (deleting) collection CSV files.
-
-    Args:
-        user_collection_dir: Path to user's collection directory
-
-    Returns:
-        None
+    List the user's collection CSV files (name, size, date) and allow
+    deleting a selection after confirmation.
     """
-    default_collection_files = sorted(user_collection_dir.glob("*.csv"))
-    if default_collection_files:
-        mark_for_delete = False
-        if st.button("Delete selected files"):
-            mark_for_delete = True
+    from datetime import datetime
+    files = sorted(user_collection_dir.glob("*.csv"))
+    if not files:
+        st.info("📭 No parts lists uploaded yet.")
+        return
 
-        deleted_any = False
-        for csv_file in default_collection_files:
-            include = st.checkbox(f"{csv_file.name}", value=False, key=f"del_{csv_file.name}")
-            if include & mark_for_delete:
-                try:
-                    os.remove(csv_file)
-                    deleted_any = True
-                except PermissionError:
-                    # On Windows, cached file handles may hold the file open.
-                    # Force-close by collecting garbage and retry once.
-                    import gc
-                    gc.collect()
-                    try:
-                        os.remove(csv_file)
-                        deleted_any = True
-                    except PermissionError:
-                        st.error(
-                            f"⚠️ Could not delete **{csv_file.name}** — "
-                            "the file is in use. Please reload the page and try again."
-                        )
-
-        if deleted_any:
-            # Clear cached data that may reference deleted files
-            st.cache_data.clear()
-            st.rerun()
-
-    return
+    labels = {}
+    for f in files:
+        stat = f.stat()
+        labels[str(f)] = (
+            f"{f.name}  ·  {stat.st_size / 1024:.0f} KB  ·  "
+            f"{datetime.fromtimestamp(stat.st_mtime):%Y-%m-%d}"
+        )
+    selected = st.multiselect(
+        "Select files to delete",
+        options=list(labels.keys()),
+        format_func=lambda k: labels[k],
+        key="collection_files_to_delete",
+        placeholder="Choose files…",
+    )
+    if st.button(f"🗑️ Delete selected ({len(selected)})", disabled=not selected, key="delete_collection_files"):
+        _confirm_delete_collection_files(selected)

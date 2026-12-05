@@ -1,7 +1,17 @@
 [server]
-# Maximum file upload size in MB
-maxUploadSize = 1
+# Maximum file upload size in MB (CSV lists and part images are small)
+maxUploadSize = 5
 
 [browser]
-# Gather usage stats
 gatherUsageStats = false
+
+[client]
+# Don't show Python tracebacks / server paths to users; errors are logged on the server
+showErrorDetails = "none"
+# Page navigation is rendered by st.navigation(position="top") in app.py
+showSidebarNavigation = false
+# Hide developer options (Deploy / Rerun) from users
+toolbarMode = "minimal"
+
+[theme]
+primaryColor = "#4A90E2"

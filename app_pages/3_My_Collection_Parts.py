@@ -3,12 +3,15 @@ import pandas as pd
 from pathlib import Path
 import hashlib
 
-from core.infrastructure.paths import init_paths, save_uploadedfiles, manage_default_collection, show_missing_mapping_error
+from core.infrastructure.paths import init_paths, save_uploadedfiles, manage_default_collection, show_missing_mapping_error, clear_collection_caches
+from core.infrastructure.session import is_admin
+from ui.api_key import render_api_key_manager
+from ui.feedback import flash
 from core.parts.mapping import load_ba_mapping, count_parts_in_mapping
 from core.labels.labels import generate_collection_labels_zip
-from core.data.preprocess import load_collection_files, get_collection_parts_tuple, get_collection_parts_set
+from core.data.preprocess import load_collection_files, get_collection_parts_tuple, get_collection_parts_set, validate_collection_csv
 from core.parts.images import precompute_location_images, create_custom_images_zip, count_custom_images, upload_custom_images, delete_all_custom_images
-from core.auth.security import validate_csv_file
+from core.auth.security import validate_csv_file, upload_limit_mb
 from core.external.download_helpers import create_download_callbacks
 from core.external.ba_part_labels import download_ba_labels
 from core.external.ba_part_images import download_ba_images
@@ -18,8 +21,7 @@ from dotenv import load_dotenv
 
 # Page configuration
 st.title("🏷️ My Collection - Parts")
-st.markdown("Manage your loose LEGO parts collection. Upload CSV files, download labels and images from BrickArchitect, and organize your parts inventory.")
-st.sidebar.header("🏷️ My Collection - Parts")
+st.caption("Manage your loose LEGO parts collection: upload Rebrickable parts lists (with storage locations), download labels and images from BrickArchitect and generate printable labels per location.")
 
 
 @st.cache_data(show_spinner=False, ttl=60)
@@ -35,8 +37,7 @@ load_dotenv()
 # Check authentication
 if not st.session_state.get("authentication_status"):
     st.warning("⚠️ Please login on the first page to access this feature.")
-    if st.button("🔐 Go to Login Page"):
-        st.switch_page("pages/1_Welcome.py")
+    st.page_link("app_pages/1_Welcome.py", label="Go to Login Page", icon="🔐")
     st.stop()
 
 # Get paths and user info
@@ -46,81 +47,28 @@ user_collection_dir = paths.get_user_collection_parts_dir(username)
 user_uploaded_images_dir = paths.get_user_uploaded_images_dir(username)
 user_data_dir = paths.user_data_dir / username
 
+@st.dialog("🗑️ Delete all custom images")
+def confirm_delete_custom_images():
+    st.markdown(f"Delete all **{count_custom_images(user_uploaded_images_dir)}** custom image(s)? This cannot be undone.")
+    c1, c2 = st.columns(2)
+    if c1.button("Delete", type="primary", width="stretch"):
+        deleted_count = delete_all_custom_images(user_uploaded_images_dir)
+        from core.parts.images import _fetch_images_for_parts
+        _fetch_images_for_parts.clear()
+        flash(f"Deleted {deleted_count} custom image(s).")
+        st.rerun()
+    if c2.button("Cancel", width="stretch"):
+        st.rerun()
+
+
 # Sidebar sections for collection management
 with st.sidebar:
     st.markdown("---")
     
     # Rebrickable API Key Section
     with st.expander("🔑 Rebrickable API Key", expanded=False):
-        from core.auth.api_keys import load_api_key, save_api_key
-        from core.external.rebrickable_api import RebrickableAPI
-        
-        st.markdown("""
-        To retrieve set inventories, you need a Rebrickable API key. 
-        Get your free API key at [rebrickable.com/api](https://rebrickable.com/api/).
-        """)
-        
-        # Load current API key
-        current_api_key = load_api_key(user_data_dir)
-        
-        # Show current status
-        if current_api_key:
-            st.success("✅ API key is configured")
-            
-            # Option to update the key
-            with st.expander("🔄 Update API Key"):
-                new_key = st.text_input(
-                    "Enter new API key",
-                    type="password",
-                    key="new_api_key_input_page2",
-                    help="Your Rebrickable API key will be validated before saving"
-                )
-                
-                if st.button("💾 Save New Key", key="save_new_api_key_page2", type="primary"):
-                    if new_key and new_key.strip():
-                        # Validate the new key
-                        with st.spinner("Validating API key..."):
-                            try:
-                                api_client = RebrickableAPI(new_key.strip())
-                                if api_client.validate_key():
-                                    save_api_key(user_data_dir, new_key.strip())
-                                    st.success("✅ API key validated and saved successfully!")
-                                    st.rerun()
-                                else:
-                                    st.error("❌ Invalid API key. Please check your key and try again.")
-                            except Exception as e:
-                                st.error(f"❌ Error validating API key: {str(e)}")
-                    else:
-                        st.warning("⚠️ Please enter an API key")
-        else:
-            st.info("ℹ️ No API key configured. Add your API key to retrieve set inventories.")
-            
-            # Input for new API key
-            api_key_input = st.text_input(
-                "Enter your Rebrickable API key",
-                type="password",
-                key="api_key_input_page2",
-                help="Your Rebrickable API key will be validated before saving"
-            )
-            
+        render_api_key_manager(user_data_dir, key_prefix="parts")
 
-            if st.button("💾 Save API Key", key="save_api_key_page2", type="primary"):
-                if api_key_input and api_key_input.strip():
-                    # Validate the key
-                    with st.spinner("Validating API key..."):
-                        try:
-                            api_client = RebrickableAPI(api_key_input.strip())
-                            if api_client.validate_key():
-                                save_api_key(user_data_dir, api_key_input.strip())
-                                st.success("✅ API key validated and saved successfully!")
-                                st.rerun()
-                            else:
-                                st.error("❌ Invalid API key. Please check your key and try again.")
-                        except Exception as e:
-                            st.error(f"❌ Error validating API key: {str(e)}")
-                else:
-                    st.warning("⚠️ Please enter an API key")
-    
     # Rebrickable Colors Database Section
     with st.expander("🎨 Rebrickable Colors Database", expanded=False):
         st.markdown("Manage the LEGO colors database used for color identification and display.")
@@ -135,13 +83,17 @@ with st.sidebar:
         else:
             st.warning("⚠️ colors.csv not found. Click below to download from Rebrickable.")
         
-        if st.button("🔄 Download latest colors from Rebrickable", key="download_colors_csv", type="primary"):
-            from core.data.colors import download_colors_csv
+        if not is_admin(username):
+            st.caption("🔒 Only administrators can update the shared colors database.")
+        elif st.button("🔄 Download latest colors from Rebrickable", key="download_colors_csv", type="primary"):
+            from core.data.colors import download_colors_csv, load_colors, build_color_lookup
+            from core.data.color_similarity import build_color_similarity_matrix
             with st.spinner("Downloading colors.csv from Rebrickable..."):
                 success = download_colors_csv(colors_file)
             if success:
-                st.success("✅ colors.csv downloaded and updated successfully!")
-                st.cache_data.clear()
+                for fn in (load_colors, build_color_lookup, build_color_similarity_matrix):
+                    fn.clear()
+                flash("colors.csv downloaded and updated.")
                 st.rerun()
             else:
                 st.error("❌ Failed to download colors.csv. Please check your internet connection and try again.")
@@ -158,23 +110,15 @@ with st.sidebar:
         if custom_image_count > 0:
             st.info(f"📊 You have **{custom_image_count}** custom image(s) uploaded.")
             
-            # Download button
-            if st.button("📥 Download all custom images", key="download_custom_images", type="primary"):
-                try:
-                    zip_buffer = create_custom_images_zip(user_uploaded_images_dir)
-                    
-                    if zip_buffer.getbuffer().nbytes > 0:
-                        st.download_button(
-                            label="💾 Download ZIP file",
-                            data=zip_buffer,
-                            file_name=f"{username}_custom_images.zip",
-                            mime="application/zip",
-                            key="download_custom_images_zip"
-                        )
-                    else:
-                        st.warning("⚠️ No images to download.")
-                except Exception as e:
-                    st.error(f"❌ Error creating ZIP: {e}")
+            # ZIP is only built when the button is clicked
+            st.download_button(
+                label="📥 Download all custom images (ZIP)",
+                data=lambda: create_custom_images_zip(user_uploaded_images_dir).getvalue(),
+                file_name=f"{username}_custom_images.zip",
+                mime="application/zip",
+                key="download_custom_images_zip",
+                on_click="ignore",
+            )
         else:
             st.info("📭 No custom images uploaded yet.")
         
@@ -195,9 +139,11 @@ with st.sidebar:
                     stats = upload_custom_images(uploaded_custom_images, user_uploaded_images_dir)
                     
                     if stats["total"] > 0:
-                        st.success(
-                            f"✅ Uploaded **{stats['total']}** image(s): "
-                            f"**{stats['new']}** new, **{stats['overwritten']}** overwritten"
+                        from core.parts.images import _fetch_images_for_parts
+                        _fetch_images_for_parts.clear()
+                        flash(
+                            f"Uploaded {stats['total']} image(s): "
+                            f"{stats['new']} new, {stats['overwritten']} overwritten"
                         )
                         st.rerun()
                     else:
@@ -211,15 +157,7 @@ with st.sidebar:
         st.markdown("**Reset Custom Images**")
         if custom_image_count > 0:
             if st.button("🗑️ Delete all custom images", key="delete_custom_images", type="secondary"):
-                try:
-                    deleted_count = delete_all_custom_images(user_uploaded_images_dir)
-                    if deleted_count > 0:
-                        st.success(f"✅ Deleted **{deleted_count}** custom image(s).")
-                        st.rerun()
-                    else:
-                        st.warning("⚠️ No images were deleted.")
-                except Exception as e:
-                    st.error(f"❌ Error deleting images: {e}")
+                confirm_delete_custom_images()
         else:
             st.button("🗑️ Delete all custom images", key="delete_custom_images_disabled", disabled=True)
     
@@ -256,36 +194,64 @@ with col_collection1:
     - **Location**: Storage location (e.g., "Box A", "Drawer 3")
     """)
     
+    upload_nonce = st.session_state.get("parts_uploader_nonce", 0)
     uploaded_files_list = st.file_uploader(
         "Upload CSV file(s) with Collection of Parts",
-        type=["csv"],
+        type=["csv"], max_upload_size=upload_limit_mb(),
         accept_multiple_files=True,
-        key="main_collection_uploader"
+        key=f"main_collection_uploader_{upload_nonce}",
+        help="A file with the same name replaces the existing one (this is how you update a list).",
     )
-    
-    # Validate and save uploaded files
+
+    # Validate (size, extension, columns) and save once, then clear the uploader
     if uploaded_files_list:
         validated_files = []
         for file in uploaded_files_list:
             is_valid, error_msg = validate_csv_file(file, max_size_mb=max_file_size_mb)
+            warnings = []
             if is_valid:
-                validated_files.append(file)
-                # Log file upload
-                if st.session_state.get("auth_manager") and st.session_state.auth_manager.audit_logger:
-                    st.session_state.auth_manager.audit_logger.log_file_upload(
-                        username, file.name, "csv", file.size
-                    )
-            else:
-                st.error(f"❌ {file.name}: {error_msg}")
-        
+                is_valid, error_msg, warnings, n_rows = validate_collection_csv(file)
+            if not is_valid:
+                flash(f"{file.name}: {error_msg}", "error")
+                continue
+            for w in warnings:
+                flash(f"{file.name}: {w}", "warning")
+            validated_files.append(file)
+            if st.session_state.get("auth_manager") and st.session_state.auth_manager.audit_logger:
+                st.session_state.auth_manager.audit_logger.log_file_upload(
+                    username, file.name, "csv", file.size
+                )
         if validated_files:
-            save_uploadedfiles(validated_files, user_collection_dir)
+            saved = save_uploadedfiles(validated_files, user_collection_dir)
+            clear_collection_caches()
+            # Pickup lists / precomputed images refer to the old collection
+            st.session_state["precompute_collection_done"] = False
+            st.session_state["precompute_done"] = False
+            flash(f"Saved {len(saved)} parts list(s): {', '.join(saved)}")
+        st.session_state["parts_uploader_nonce"] = upload_nonce + 1
+        st.rerun()
 
 # Column 2: Current Parts Collection files
 with col_collection2:
-    st.markdown("#### Current Parts Collection files:")
-    
-    with st.expander("📂 Manage Collection Files", expanded=False):
+    st.markdown("#### 📂 Your parts lists")
+    _files_now = sorted(user_collection_dir.glob("*.csv"))
+    if _files_now:
+        try:
+            from io import BytesIO as _B
+            _streams = []
+            for _f in _files_now:
+                _b = _B(_f.read_bytes()); _b.name = str(_f); _streams.append(_b)
+            _coll = load_collection_files(_streams)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Lists", len(_files_now))
+            m2.metric("Pieces", f"{int(_coll['Quantity'].sum()):,}")
+            m3.metric("Locations", int(_coll["Location"].nunique()))
+            _no_loc = int(_coll["Location"].isna().sum())
+            if _no_loc:
+                st.caption(f"⚠️ {_no_loc} part line(s) without location.")
+        except Exception as e:
+            st.error(f"❌ Could not read your parts lists: {e}")
+    with st.expander("🗑️ Manage / delete files", expanded=False):
         manage_default_collection(user_collection_dir)
 
 # Prepare collection files for label generation
@@ -312,7 +278,11 @@ st.markdown("---")
 st.markdown("### 🔄 BrickArchitect Sync")
 
 # Pre-compute collection parts tuple once for reuse in labels and images sections
-_cached_collection_parts_tuple = get_collection_parts_tuple(user_collection_dir)
+try:
+    _cached_collection_parts_tuple = get_collection_parts_tuple(user_collection_dir)
+except Exception as e:
+    _cached_collection_parts_tuple = None
+    st.warning(f"⚠️ Could not read the part numbers of your collection: {e}")
 
 col_sync1, col_sync2 = st.columns(2)
 
@@ -474,6 +444,11 @@ with col_sync1:
 
 # Column 2: Sync latest Parts from BrickArchitect
 with col_sync2:
+  if not is_admin(username):
+    with st.expander("🔄 Sync latest Parts from BrickArchitect", expanded=False):
+        st.info("🔒 The BrickArchitect mapping database is shared by all users and can only be updated by an administrator.")
+        display_mapping_files_info(paths.resources_dir, lambda fp: count_parts_in_mapping(fp, None, "images"))
+  else:
     with st.expander("🔄 Sync latest Parts from BrickArchitect", expanded=not _has_mapping):
         # BA Mappings Update Section
         st.markdown("**Update part number mapping database** between BrickArchitect and Rebrickable.")
@@ -544,8 +519,6 @@ with col_sync2:
                 # Reset fetch state
                 st.session_state.ba_parts_fetching = False
                 st.session_state.ba_parts_stop_flag = False
-                # Invalidate cached paths so mapping_path gets re-detected
-                st.session_state.pop("_paths_instance", None)
         
         st.markdown("---")
         
@@ -649,11 +622,13 @@ with st.expander("🧩 Custom RB-> BA Mapping Rules", expanded=False):
         st.markdown("**📤 Upload replacement custom mapping**")
         uploaded_mapping = st.file_uploader(
             "Upload a CSV to replace the current mapping",
-            type=["csv"],
+            type=["csv"], max_upload_size=upload_limit_mb(),
             key="upload_custom_mapping_csv",
             label_visibility="collapsed"
         )
-        if uploaded_mapping is not None:
+        if uploaded_mapping is not None and not is_admin(username):
+            st.caption("🔒 Only administrators can replace the shared mapping file.")
+        elif uploaded_mapping is not None:
             if st.button("📤 Replace mapping file", key="replace_custom_mapping", type="primary"):
                 try:
                     import pandas as pd
@@ -662,8 +637,7 @@ with st.expander("🧩 Custom RB-> BA Mapping Rules", expanded=False):
                         st.error("❌ CSV must contain at least 'BA partnum' and 'RB pattern 1' columns.")
                     else:
                         save_custom_mapping_csv(new_df, custom_mapping_path)
-                        st.success("✅ Custom mapping file replaced successfully!")
-                        st.cache_data.clear()
+                        flash("Custom mapping file replaced.")
                         st.rerun()
                 except Exception as e:
                     st.error(f"❌ Error reading uploaded file: {e}")
@@ -742,23 +716,23 @@ with st.expander("🧩 Custom RB-> BA Mapping Rules", expanded=False):
         key="custom_mapping_editor"
     )
     
-    # Save button
+    # Save button (mapping caches are keyed by file modification time)
     col_save, col_reset = st.columns([1, 3])
-    with col_save:
-        if st.button("💾 Save Custom Mappings", key="save_custom_mapping", type="primary"):
-            save_custom_mapping_csv(edited_df, custom_mapping_path)
-            st.success("✅ Custom mappings saved!")
-            # Clear cache to reload mappings
-            st.cache_data.clear()
-            st.rerun()
-    
-    with col_reset:
-        if st.button("🔄 Reset to Defaults", key="reset_custom_mapping"):
-            from core.parts.custom_mapping import create_default_custom_mapping_csv
-            create_default_custom_mapping_csv(custom_mapping_path)
-            st.success("✅ Reset to default mappings!")
-            st.cache_data.clear()
-            st.rerun()
+    if not is_admin(username):
+        st.caption("🔒 Custom mapping rules are shared by all users – only administrators can save changes.")
+    else:
+        with col_save:
+            if st.button("💾 Save Custom Mappings", key="save_custom_mapping", type="primary"):
+                save_custom_mapping_csv(edited_df, custom_mapping_path)
+                flash("Custom mappings saved.")
+                st.rerun()
+
+        with col_reset:
+            if st.button("🔄 Reset to Defaults", key="reset_custom_mapping"):
+                from core.parts.custom_mapping import create_default_custom_mapping_csv
+                create_default_custom_mapping_csv(custom_mapping_path)
+                flash("Custom mappings reset to defaults.")
+                st.rerun()
 
 st.markdown("---")
 
@@ -1006,7 +980,7 @@ if collection_files_stream:
                         
                         st.markdown("---")
                         if not _p2_api_key:
-                            st.warning("⚠️ No Rebrickable API key configured. Go to **My Collection - Sets** page to set up your API key.")
+                            st.warning("⚠️ No Rebrickable API key configured. Add it in the sidebar (🔑 Rebrickable API Key).")
                         else:
                             st.info(f"💡 **Tip:** These images will be fetched in batch if included in a Wanted Parts list in page 'Find Wanted Parts'.")
             
@@ -1046,11 +1020,12 @@ if collection_files_stream:
                     st.session_state.pop("precompute_parts_count", None)
                     st.session_state.pop("p2_rb_fetched", None)
                     
-                    # Clear Streamlit cache for fetch_image_bytes to ensure fresh fetches
-                    # This is important when images become available after initial failure
+                    # Forget cached image lookups so newly available images are fetched
                     try:
-                        from streamlit import cache_data
-                        cache_data.clear()
+                        from core.parts.images import _fetch_images_for_parts, fetch_image_bytes
+                        _fetch_images_for_parts.clear()
+                        if hasattr(fetch_image_bytes, "clear"):
+                            fetch_image_bytes.clear()
                     except Exception:
                         pass
                     
@@ -1067,7 +1042,7 @@ if collection_files_stream:
                     if st.button(f"🔓 Reset unavailable list ({total_unavailable})", key="reset_unavailable_button", help="Clear the list of parts marked as unavailable to retry fetching them"):
                         cleared_count = clear_unavailable_images_cache(user_data_dir)
                         cleared_ba_count = clear_ba_unavailable_images_cache(user_data_dir)
-                        st.success(f"✅ Cleared {cleared_count + cleared_ba_count} parts from unavailable lists. Click '🔄 Recompute images' to retry fetching them.")
+                        flash(f"Cleared {cleared_count + cleared_ba_count} parts from unavailable lists. Click '🔄 Recompute images' to retry.")
                         st.session_state["precompute_collection_done"] = False
                         st.session_state.pop("precompute_missing_images", None)
                         st.session_state.pop("precompute_stats", None)
