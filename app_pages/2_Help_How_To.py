@@ -17,18 +17,20 @@ TOC = {
         ("quick-start", "🗺️ Quick start – typical workflow"),
         ("csv-formats", "📄 CSV files from Rebrickable"),
     ],
-    "🏷️ My Parts": [
-        ("upload-parts", "📤 Upload parts lists"),
-        ("manage-parts", "📂 Manage parts lists"),
+    "👤 My Account": [
+        ("account", "🔑 Password and e-mail"),
+        ("api-key", "🔑 Rebrickable API key"),
+        ("colors-db", "🎨 Colors database and sticker sheets"),
+        ("custom-images", "🖼️ Custom images"),
         ("ba-sync", "🔄 BrickArchitect sync"),
         ("custom-mapping", "🧩 Custom RB→BA mapping rules"),
+    ],
+    "🧱 My Parts & Sets": [
+        ("upload-parts", "📤 Upload parts lists"),
+        ("manage-parts", "📂 Manage parts lists"),
         ("precompute-images", "🖼️ Precompute collection images"),
         ("labels", "🏷️ Labels by location"),
-        ("sidebar-tools", "🧰 Sidebar: API key, colors, images"),
-    ],
-    "📦 My Sets": [
         ("import-sets", "📤 Import sets / add manually"),
-        ("api-key", "🔑 Rebrickable API key"),
         ("inventories", "🔄 Set inventories"),
         ("sets-table", "📋 Browse and delete sets"),
     ],
@@ -76,13 +78,12 @@ st.markdown("""
 | # | Page | What to do |
 |---|------|-----------|
 | 1 | **Welcome** | Log in or create an account. The dashboard shows what is already set up. |
-| 2 | **🏷️ My Parts** | Upload your Rebrickable parts lists (with *Location*). |
-| 3 | **🏷️ My Parts** | First run only: BrickArchitect sync (mapping file, labels, images) – usually done once by an admin. |
-| 4 | **📦 My Sets** | Import your sets CSV (optional) and save your Rebrickable API key. |
-| 5 | **📦 My Sets** | Retrieve set inventories (only needed for searching inside sets). |
-| 6 | **🔍 Find Wanted Parts** | Upload the parts list of the MOC/set to build, then **🚀 Generate pickup list**. |
-| 7 | **🔍 Find Wanted Parts** | Open each location, collect the parts and enter how many you found. |
-| 8 | **🔍 Find Wanted Parts** | Search your owned sets for what is still missing, export a PDF, save progress. |
+| 2 | **👤 My Account** | Save your Rebrickable API key. First run only: BrickArchitect sync (mapping file, labels, images) – usually done once by an admin. |
+| 3 | **🧱 My Parts & Sets** | Upload your Rebrickable parts lists (with *Location*). |
+| 4 | **🧱 My Parts & Sets** | Import your sets (optional) and retrieve their inventories (only needed for searching inside sets). |
+| 5 | **🔍 Find Wanted Parts** | Upload the parts list of the MOC/set to build, then **🚀 Generate pickup list**. |
+| 6 | **🔍 Find Wanted Parts** | Open each location, collect the parts and enter how many you found. |
+| 7 | **🔍 Find Wanted Parts** | Search your owned sets for what is still missing, export a PDF, save progress. |
 """)
 
 section("csv-formats", "📄 CSV files from Rebrickable")
@@ -103,25 +104,45 @@ Parts without *Location* are listed under **📍 No location**.
 st.markdown("---")
 
 # =====================================================================
-# My Parts
+# My Account
 # =====================================================================
-section("my-parts", "🏷️ My Parts", level=2)
-st.markdown("Manage your loose parts: the lists that say *which part is in which storage box*.")
+section("my-account", "👤 My Account", level=2)
+st.markdown("Your personal settings and the reference data shared by all users.")
 
-section("upload-parts", "📤 Upload parts lists")
+section("account", "🔑 Password and e-mail")
 st.markdown("""
-1. In **📤 Upload Parts CSV**, choose one or more Rebrickable parts CSV files.
-2. Each file is checked first: files without `Part`/`Color`/`Quantity` are rejected with a message,
-   files without `Location` are accepted with a warning.
-3. Valid files are saved to your account and the uploader is cleared, ready for the next file.
+* **🔑 Change password** – current password, then the new one twice (8–20 characters with upper- and
+  lower-case letters, a digit and a special character).
+* **✉️ Change e-mail** – new address and your current password. You log in with your e-mail address, so
+  log in with the new one afterwards; your parts lists, sets, API key and saved progress move with the account.
 
-Uploading a file with the same name replaces the saved one.
+The shared *demo* account cannot be changed.
 """)
 
-section("manage-parts", "📂 Manage parts lists")
+section("api-key", "🔑 Rebrickable API key")
 st.markdown("""
-**📂 Your parts lists** shows the number of lists, pieces and storage locations, and how many lines have
-no location. Open **🗑️ Manage / delete files**, select files and confirm in the dialog to delete them.
+Needed for set inventories and for part images from Rebrickable.
+
+1. Create a free account on [rebrickable.com](https://rebrickable.com/api/) and generate an API key.
+2. Paste it in **🔑 Rebrickable API Key** and click **💾 Save API key**. The key is checked with Rebrickable
+   before it is stored.
+3. Afterwards only the last 4 characters are shown; use **🔄 Replace or remove key** to change it.
+
+The key is stored per user and never displayed again in full.
+""")
+
+section("colors-db", "🎨 Colors database and sticker sheets")
+st.markdown("""
+Color names and swatches, and the list of Rebrickable **sticker sheets**, are downloaded automatically
+from Rebrickable (no API key needed). Sticker sheets are listed as parts in set inventories but nobody keeps
+them in a parts collection, so *Find Wanted Parts* ignores them. Admins can refresh both lists.
+""")
+
+section("custom-images", "🖼️ Custom images")
+st.markdown("""
+Upload PNG/JPG images named after the part number (e.g. `3001.png`) for parts without an official image,
+download them as ZIP, or delete them all (with confirmation). Single images can also be uploaded directly
+from a location card on *Find Wanted Parts*.
 """)
 
 section("ba-sync", "🔄 BrickArchitect sync")
@@ -152,6 +173,30 @@ Order used: mapping file → custom rules → leading digits → the original nu
 Everyone can download the rules; replacing, editing and resetting them is reserved for admins.
 """)
 
+st.markdown("---")
+
+# =====================================================================
+# My Parts & Sets
+# =====================================================================
+section("my-parts-sets", "🧱 My Parts & Sets", level=2)
+st.markdown("Your collection: the loose parts (which part is in which storage box) and your LEGO sets.")
+
+section("upload-parts", "📤 Upload parts lists")
+st.markdown("""
+1. In **📤 Upload Parts CSV**, choose one or more Rebrickable parts CSV files.
+2. Each file is checked first: files without `Part`/`Color`/`Quantity` (e.g. a sets list) are rejected with a
+   message that stays visible, files without `Location` are accepted with a warning.
+3. Valid files are saved to your account and the uploader is cleared, ready for the next file.
+
+Uploading a file with the same name replaces the saved one.
+""")
+
+section("manage-parts", "📂 Manage parts lists")
+st.markdown("""
+**📂 Your parts lists** shows the number of lists, pieces and storage locations, and how many lines have
+no location. Open **🗑️ Manage / delete files**, select files and confirm in the dialog to delete them.
+""")
+
 section("precompute-images", "🖼️ Precompute collection images")
 st.markdown("""
 **🔄 Precompute collection images** looks up an image for every part of your collection
@@ -168,22 +213,6 @@ st.markdown("""
 (individual and/or merged per location) from the cached BrickArchitect `.lbx` files.
 """)
 
-section("sidebar-tools", "🧰 Sidebar: API key, colors, images")
-st.markdown("""
-* **🔑 Rebrickable API Key** – the same key as on *My Sets* (see below).
-* **🎨 Rebrickable Colors Database** – color names and swatches; downloaded automatically, admins can refresh it.
-* **🖼️ Custom Images** – upload PNG/JPG images named after the part number (e.g. `3001.png`) for parts
-  without an official image, download them as ZIP, or delete them all (with confirmation).
-""")
-
-st.markdown("---")
-
-# =====================================================================
-# My Sets
-# =====================================================================
-section("my-sets", "📦 My Sets", level=2)
-st.markdown("Your LEGO sets, used as an extra source of parts.")
-
 section("import-sets", "📤 Import sets / add manually")
 st.markdown("""
 * **📤 Upload Sets CSV** – select one or more Rebrickable sets exports and click **📥 Import**.
@@ -193,25 +222,14 @@ st.markdown("""
   `75083` is read as `75083-1`.
 """)
 
-section("api-key", "🔑 Rebrickable API key")
-st.markdown("""
-Needed for set inventories and for part images from Rebrickable.
-
-1. Create a free account on [rebrickable.com](https://rebrickable.com/api/) and generate an API key.
-2. Paste it in **🔑 Rebrickable API Key** (*My Sets* or the *My Parts* sidebar) and click **💾 Save API key**.
-   The key is checked with Rebrickable before it is stored.
-3. Afterwards only the last 4 characters are shown; use **🔄 Replace or remove key** to change it.
-
-The key is stored per user and never displayed again in full.
-""")
-
 section("inventories", "🔄 Set inventories")
 st.markdown("""
 To search parts inside sets, the app needs each set's parts list (inventory).
 
 * Inventories already downloaded on this server are linked **instantly, without API calls**.
-* **🔄 Retrieve Inventories** downloads the rest from Rebrickable. The app waits at least one second between
-  requests (Rebrickable's limit) and shows the estimated time.
+* **🔄 Retrieve Inventories** downloads the rest from Rebrickable (API key on *My Account*). The app waits
+  at least one second between requests (Rebrickable's limit) and shows the estimated time.
+* To download only a few sets, select them in the sets table and click **🔄 Retrieve selected**.
 * If Rebrickable answers *too many requests*, the run **stops immediately** and tells you how long to wait.
   Inventories downloaded so far are kept – press the button again later.
 """)
@@ -237,7 +255,8 @@ Upload one or more parts lists of the MOC/set you want to build (the Rebrickable
 The box shows the number of part/color lines and pieces. The list stays loaded while you switch pages;
 **✖ Clear wanted list** removes it.
 
-Tick **Ignore spare parts** to skip the *Is Spare* lines of set exports.
+Tick **Ignore spare parts** to skip the *Is Spare* lines of set exports. **Ignore sticker sheets** (on by default)
+leaves out the sticker sheets of set inventories; the ignored ones are listed under the box.
 """)
 
 section("collection-select", "2️⃣ Your parts collection")
@@ -302,7 +321,7 @@ st.markdown("""
 
 section("set-search", "📦 Search missing parts in sets")
 st.markdown("""
-Only sets with a downloaded inventory are listed (see *My Sets*).
+Only sets with a downloaded inventory are listed (see *My Parts & Sets*).
 
 1. Pick sets in **Sets to search** – type to filter, use **Select all**, or choose a source group and
    click **➕ Add group**.
@@ -347,9 +366,9 @@ st.markdown("""
 section("tips", "💡 Tips and troubleshooting")
 st.markdown("""
 * **No locations in the pickup list** – export your parts lists from Rebrickable *with* the Location column.
-* **A part has no image** – upload a custom image named after the part number (*My Parts* sidebar).
+* **A part has no image** – click **🔍 Get RB image** or upload a custom image (card or *My Account*).
 * **"Too many requests" from Rebrickable** – wait the time shown and try again; nothing is lost.
-* **A set is missing in the set search** – retrieve its inventory on *My Sets* first.
+* **A set is missing in the set search** – retrieve its inventory on *My Parts & Sets* first.
 * **Odd numbers after editing a CSV in Excel** – save as *CSV UTF-8*; ids like `4.0` are corrected automatically.
 """)
 

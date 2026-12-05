@@ -55,7 +55,7 @@ The container has a health check on `/_stcore/health`.
 * A `demo` / `demo123` account is created unless `CREATE_DEMO_USER=false`.
   On a public server, disable it or remove the user from `user_data/auth_config.yaml`.
 * Register your own account and add it to `ADMIN_USERS`.
-* As admin, open **My Parts → BrickArchitect Sync** and run Step 1 and Step 2 once to
+* As admin, open **My Account → BrickArchitect Sync** and run Step 1 and Step 2 once to
   create the mapping file (or copy an existing `base_part_mapping_*.xlsx` to `resources/`).
 
 ## 5. Upgrading from 0.10

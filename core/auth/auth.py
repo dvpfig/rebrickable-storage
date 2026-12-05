@@ -314,6 +314,127 @@ class AuthManager:
         except Exception as e:
             st.error(f"Registration failed: {e}")
 
+    # ------------------------------------------------------------------
+    # Account changes (My Account page)
+    # ------------------------------------------------------------------
+    PASSWORD_RULES = ("8–20 characters with at least one lower-case and one upper-case letter, "
+                      "one digit and one special character (e.g. !@#$%).")
+
+    def change_password_form(self, username: str) -> bool:
+        """
+        Change-password form (current password, new password twice).
+        The new password follows the same rules as at registration.
+
+        Returns:
+            True when the password was changed.
+        """
+        from streamlit_authenticator.utilities import CredentialsError
+        try:
+            changed = self.authenticator.reset_password(
+                username, location="main", clear_on_submit=True, key="change_password_form",
+                fields={
+                    "Form name": "🔑 Change password",
+                    "Current password": "Current password",
+                    "New password": "New password",
+                    "Repeat password": "Repeat new password",
+                    "Reset": "Change password",
+                },
+            )
+        except CredentialsError:
+            st.error("❌ The current password is incorrect.")
+            if self.audit_logger:
+                self.audit_logger.log_security_event("PASSWORD_CHANGE_FAILED", username, "wrong current password")
+            return False
+        except Exception as e:
+            msg = str(e)
+            if "criteria" in msg.lower():
+                msg = f"The new password does not meet the rules: {self.PASSWORD_RULES}"
+            st.error(f"❌ {msg}")
+            return False
+        if changed:
+            with self._shared.lock:
+                self._save_config()
+            if self.audit_logger:
+                self.audit_logger.log_security_event("PASSWORD_CHANGED", username, "")
+            return True
+        return False
+
+    def change_login_email(self, username: str, new_email: str, password: str, user_data_root: Path):
+        """
+        Change the e-mail address of an account.
+
+        Accounts registered with the e-mail as username (the default) log in
+        with it, so the username changes too: the credentials entry is renamed
+        and the user's data folder is moved. Everything is rolled back when a
+        step fails.
+
+        Returns:
+            (new_username, None) on success, (None, error message) otherwise.
+        """
+        from streamlit_authenticator.utilities import Validator
+
+        new_email = (new_email or "").strip().lower()
+        if username == "demo":
+            return None, "The shared demo account cannot be changed."
+        if not Validator().validate_email(new_email):
+            return None, "Please enter a valid e-mail address."
+
+        with self._shared.lock:
+            users = self.config["credentials"]["usernames"]
+            user = users.get(username)
+            if user is None:
+                return None, "Account not found."
+            try:
+                ok = bcrypt.checkpw(password.encode("utf-8"), str(user.get("password", "")).encode("utf-8"))
+            except ValueError:
+                ok = False
+            if not ok:
+                if self.audit_logger:
+                    self.audit_logger.log_security_event("EMAIL_CHANGE_FAILED", username, "wrong password")
+                return None, "The password is incorrect."
+
+            old_email = user.get("email")
+            renames_login = "@" in username
+            new_username = new_email if renames_login else username
+            if new_email == str(old_email or "").lower() and new_username == username:
+                return None, "This is already your e-mail address."
+            if renames_login and new_username in users:
+                return None, "This e-mail address is already used by another account."
+
+            src, dst = user_data_root / username, user_data_root / new_username
+            moved = False
+            if renames_login:
+                if dst.exists():
+                    return None, "A data folder for this e-mail address already exists – please contact the administrator."
+                if src.exists():
+                    try:
+                        os.rename(src, dst)
+                        moved = True
+                    except OSError as e:
+                        return None, f"Could not move your data folder: {e}"
+            try:
+                user["email"] = new_email
+                if renames_login:
+                    users[new_username] = users.pop(username)
+                self._save_config()
+            except Exception as e:
+                # Roll back in memory and on disk
+                if renames_login and new_username in users:
+                    users[username] = users.pop(new_username)
+                user["email"] = old_email
+                if moved:
+                    try:
+                        os.rename(dst, src)
+                    except OSError:
+                        pass
+                return None, f"Could not save the change: {e}"
+
+        if self.audit_logger:
+            self.audit_logger.log_security_event(
+                "EMAIL_CHANGED", username, f"new e-mail {new_email}" + (f", username -> {new_username}" if renames_login else "")
+            )
+        return new_username, None
+
     def logout(self, skip_audit_log: bool = False):
         """
         Render the logout button and handle the click (with audit logging).

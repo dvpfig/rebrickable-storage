@@ -1,5 +1,5 @@
 # ui/api_key.py
-"""Shared Rebrickable API key widget (used by My Parts, My Sets, Find Wanted Parts)."""
+"""Shared Rebrickable API key widget (My Account page)."""
 from pathlib import Path
 from typing import Optional
 

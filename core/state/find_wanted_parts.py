@@ -139,7 +139,7 @@ def render_rb_image_button(part_num: str, context_key: str, cache_rb_dir, api_ke
         return True
 
     if not api_key:
-        st.caption("Save a Rebrickable API key (📦 My Sets) to look up the image on Rebrickable.")
+        st.caption("Save a Rebrickable API key (👤 My Account) to look up the image on Rebrickable.")
         return False
 
     if st.button(label, key=f"btn_rb_{part_num}_{context_key}", type="secondary"):
@@ -178,7 +178,9 @@ def render_part_image(part_num: str, img_url: str, context_key: str, width: int 
     import streamlit as st
 
     part_num = str(part_num)
-    if img_url and not has_pr_or_pat_suffix(part_num):
+    from pathlib import Path
+    # Images from the RB cache already show the print: no "See RB image" needed
+    if img_url and (not has_pr_or_pat_suffix(part_num) or Path(img_url).parent.name == "images_rb"):
         st.image(img_url, width=width)
         return
     # Only resolved when an RB lookup may be needed (reads the key file)
@@ -421,7 +423,7 @@ def render_set_search_section(merged_df: pd.DataFrame, sets_manager, color_looku
 
     all_sets = _all_sets(sets_manager)
     if not any(s.get("inventory_fetched", False) for s in all_sets):
-        st.info("📭 No set inventories available. Add sets and retrieve inventories on the **My Sets** page.")
+        st.info("📭 No set inventories available. Add sets and retrieve inventories on the **My Parts & Sets** page.")
         return
 
     st.markdown(f"**{len(unfound_parts)} part/color combination(s)** are missing or insufficient in your loose parts.")
@@ -722,15 +724,15 @@ def render_direct_set_search_section(wanted_parts: list, sets_manager) -> None:
 
     all_sets = _all_sets(sets_manager)
     if not all_sets:
-        st.info("📭 No sets found. Add sets on the **My Sets** page.")
+        st.info("📭 No sets found. Add sets on the **My Parts & Sets** page.")
         return
     fetched = [s for s in all_sets if s.get("inventory_fetched", False)]
     if not fetched:
-        st.info("📭 No set inventories available. Retrieve inventories on the **My Sets** page.")
+        st.info("📭 No set inventories available. Retrieve inventories on the **My Parts & Sets** page.")
         return
     pending = len(all_sets) - len(fetched)
     if pending:
-        st.caption(f"⚠️ {pending} set(s) without inventory are not listed — retrieve them on the **My Sets** page.")
+        st.caption(f"⚠️ {pending} set(s) without inventory are not listed — retrieve them on the **My Parts & Sets** page.")
 
     selected = select_sets_widget(all_sets, key="selected_sets_for_search_b")
     if st.button(f"🔍 Search {len(selected)} set(s)", key="b_search_sets_btn", type="primary", disabled=not selected):

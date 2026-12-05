@@ -14,8 +14,8 @@ Built with Python and [Streamlit](https://streamlit.io), using data from
 | Page | What you can do |
 |------|-----------------|
 | **Welcome** | Log in / register; dashboard with your parts lists, sets, inventories and saved pickup lists. |
-| **🏷️ My Parts** | Upload Rebrickable parts lists (with *Location*); BrickArchitect labels, images and part mapping; custom mapping rules and part images; printable labels per location. |
-| **📦 My Sets** | Import sets CSVs or type set numbers; Rebrickable API key; download set inventories (rate-limit safe); searchable, selectable sets table. |
+| **👤 My Account** | Change password or e-mail; Rebrickable API key; colours database and sticker sheet list; custom part images; BrickArchitect labels, images and part mapping; custom mapping rules. |
+| **🧱 My Parts & Sets** | Upload Rebrickable parts lists (with *Location*); collection images; printable labels per location. Import sets CSVs or type set numbers; download set inventories (all or selected, rate-limit safe); searchable, selectable sets table. |
 | **🔍 Find Wanted Parts** | Upload a wanted list → **one click** pickup list by location (exact, similar-mold and other-colour matches); mark parts found; search owned sets for missing parts; export CSV / PDF / missing parts; save, load, rename progress. |
 | **📖 Help** | Step-by-step guide for every feature. |
 
@@ -63,10 +63,10 @@ Requires Python 3.11+.
 
 ## Typical workflow
 
-1. **My Parts** – upload your Rebrickable parts lists exported *with locations*.
-   On a new installation an admin runs the BrickArchitect sync once (mapping file,
-   labels, images).
-2. **My Sets** – import your sets, save your Rebrickable API key, retrieve inventories
+1. **My Account** – save your Rebrickable API key. On a new installation an admin runs
+   the BrickArchitect sync once (mapping file, labels, images).
+2. **My Parts & Sets** – upload your Rebrickable parts lists exported *with locations*;
+   import your sets and retrieve their inventories
    (optional, needed to search inside sets).
 3. **Find Wanted Parts** – upload the parts list of the MOC, click
    **🚀 Generate pickup list**, open each location and enter what you found.
@@ -104,7 +104,7 @@ user_data/
 cache/                        # shared, can be rebuilt
   images/ images_rb/ labels/ set_inventories/
 resources/                    # shared reference data
-  base_part_mapping_<date>.xlsx, custom_rb_ba_mapping.csv, colors.csv
+  base_part_mapping_<date>.xlsx, custom_rb_ba_mapping.csv, colors.csv, rb_sticker_parts.txt
 ```
 
 ## Documentation
@@ -118,7 +118,7 @@ resources/                    # shared reference data
 
 * **Login does not stick / everybody logged out** – `COOKIE_SECRET_KEY` changed or is missing.
 * **Account locked** – wait `LOGIN_LOCKOUT_MINUTES` (default 15); see `user_data/_audit_logs/`.
-* **"Mapping file missing"** – an admin runs *My Parts → BrickArchitect Sync*, or place a
+* **"Mapping file missing"** – an admin runs *My Account → BrickArchitect Sync*, or place a
   `base_part_mapping_*.xlsx` in `resources/`.
 * **Rebrickable "too many requests"** – wait the time shown; downloaded inventories are kept.
 * **Docker** – `docker compose logs -f`; check `APP_DATA_LOCATION` and folder permissions.

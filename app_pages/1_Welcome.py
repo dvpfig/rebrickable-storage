@@ -52,7 +52,7 @@ st.markdown(f"#### 👋 Welcome back, **{display_name}**!")
 if not paths.has_mapping:
     st.warning(
         "⚠️ **No BA vs RB mapping file found.** Labels, images and part matching need it. "
-        "Go to **My Parts** → **🔄 Sync latest Parts from BrickArchitect** → **Get full list of BA parts**."
+        "Go to **👤 My Account** → **🔄 Sync latest Parts from BrickArchitect** → **Get full list of BA parts**."
     )
 
 
@@ -76,8 +76,8 @@ m4.metric("💾 Saved pickup lists", n_progress)
 
 if n_parts_files == 0 and n_sets == 0:
     st.info(
-        "👉 **First steps:** upload your parts lists (Rebrickable CSV export with *Location*) on **My Parts**, "
-        "and/or your sets on **My Sets**. Then open **Find Wanted Parts** with the parts list of the MOC you want to build."
+        "👉 **First steps:** upload your parts lists (Rebrickable CSV export with *Location*) on **🧱 My Parts & Sets**, "
+        "and/or your sets on the same page. Then open **Find Wanted Parts** with the parts list of the MOC you want to build."
     )
 
 st.markdown("### 🚀 What do you want to do?")
@@ -91,7 +91,7 @@ with col1:
             "- Download BrickArchitect labels & images\n"
             "- Generate printable labels by location"
         )
-        st.page_link("app_pages/3_My_Collection_Parts.py", label="Open My Parts", icon="➡️")
+        st.page_link("app_pages/4_My_Parts_and_Sets.py", label="Open My Parts & Sets", icon="➡️")
 
 with col2:
     with st.container(border=True):
@@ -101,7 +101,7 @@ with col2:
             "- Retrieve set inventories (Rebrickable API)\n"
             "- Review your set collection"
         )
-        st.page_link("app_pages/4_My_Collection_Sets.py", label="Open My Sets", icon="➡️")
+        st.page_link("app_pages/4_My_Parts_and_Sets.py", label="Open My Parts & Sets", icon="➡️")
 
 with col3:
     with st.container(border=True):

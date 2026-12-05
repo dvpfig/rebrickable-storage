@@ -60,7 +60,7 @@ class Paths:
                 st.warning(
                     "⚠️ Could not download colors.csv from Rebrickable. "
                     "Color information will be unavailable until the file is downloaded. "
-                    "Use the sidebar option in 'My Collection - Parts' to retry."
+                    "Use 'My Account' → Rebrickable Colors Database to retry."
                 )
 
         for d in [self.global_cache_dir, self.cache_images, self.cache_images_rb, self.cache_labels, self.cache_set_inventories, self.resources_dir, self.user_data_dir]:
@@ -157,12 +157,12 @@ def show_missing_mapping_error(stop: bool = True):
     st.error("❌ **No mapping file found!**")
     st.warning(
         "⚠️ No BA vs RB mapping file was found in the resources directory. "
-        "Please create one by going to **My Collection - Parts** and using "
+        "Please create one by going to **My Account** and using "
         "**'🔄 Sync latest Parts from BrickArchitect' → 'Get full list of BA parts'**."
     )
     st.page_link(
-        "app_pages/3_My_Collection_Parts.py",
-        label="📦 Go to My Collection - Parts",
+        "app_pages/3_My_Account.py",
+        label="👤 Go to My Account",
         icon="➡️",
     )
     st.info(

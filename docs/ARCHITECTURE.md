@@ -14,8 +14,9 @@ Browser ──websocket──► Streamlit server (one process, one script threa
                          │
                          ├─ app.py                 entry point, runs on every rerun
                          │    navigation → auth → session binding → sidebar → page
-                         ├─ app_pages/*.py         the five pages
+                         ├─ app_pages/*.py         the five pages (thin, compose ui/sections)
                          ├─ ui/                    shared UI widgets (theme, feedback, API key, texts)
+                         │   └─ sections/          page sections (account, parts, sets)
                          └─ core/                  logic, no page layout
                               auth · data · parts · state · external · labels · export · infrastructure
                          │
@@ -62,19 +63,24 @@ the page without `app.py`.
 |---------|--------|----------------|
 | `app_pages` | `1_Welcome.py` | Login/register tabs; dashboard (metrics, first steps, page links). |
 | | `2_Help_How_To.py` | Guide with stable heading anchors and sidebar contents. |
-| | `3_My_Collection_Parts.py` | Parts lists upload/validation/delete, BrickArchitect sync, custom mapping, images precompute, labels, custom images. |
-| | `4_My_Collection_Sets.py` | Sets import/manual entry, API key, inventories, sets table with selection. |
+| | `3_My_Account.py` | Composes the account sections (`ui/sections/account.py`). |
+| | `4_My_Parts_and_Sets.py` | Composes the parts and sets sections (`ui/sections/parts.py`, `sets.py`). |
 | | `5_Find_Wanted_Parts.py` | Wanted list store, inputs 1-2-3, generate, location cards (fragments), exports, set search, saved progress. |
 | `ui` | `theme.py` | CSS for light/dark themes. |
 | | `feedback.py` | `flash()` / `show_flashes()` – toasts that survive `st.rerun()`. |
 | | `api_key.py` | Shared API key form (validate → save, masked display, replace/remove popover). |
 | | `shared_content.py` | Texts for Welcome (about, features, getting started). |
-| `core/auth` | `auth.py` | `AuthManager`: shared config with lock + atomic save, cookie key, login form with lockout, registration, logout. |
+| `ui/sections` | `context.py` | `UserContext` (paths, user folders, lazy BA mapping), `require_login()`. |
+| | `account.py` | Password / e-mail change, API key, colours + sticker list, custom images, BrickArchitect sync, custom mapping rules. |
+| | `parts.py` | Parts lists upload/validation/delete, collection images precompute, labels per location. |
+| | `sets.py` | Sets import/manual entry, inventories (all / selected), sets table. Per-user `SetsManager` passed explicitly – no module globals, modules are shared by all sessions. |
+| `core/auth` | `auth.py` | `AuthManager`: shared config with lock + atomic save, cookie key, login form with lockout, registration, password change, e-mail change (renames the username and moves the data folder, with rollback), logout. |
 | | `api_keys.py` | Per-user Rebrickable key file (chmod 600). |
 | | `security.py` | Upload validation (size/extension/content), audit logger, session timeout. |
 | `core/data` | `preprocess.py` | Robust CSV reading, validation, `load_wanted_files`, `load_collection_files`, `merge_wanted_collection`. |
 | | `sets.py` | `SetsManager`: sets metadata (atomic JSON), CSV import, inventories (shared cache + API), part search in sets. |
 | | `colors.py`, `color_similarity.py` | Rebrickable colours, swatches, CIE-Lab similarity matrix, alternative colours. |
+| | `stickers.py` | Sticker sheet part numbers (Rebrickable category 58) from the public `parts.csv.gz`, used to drop sticker sheets from wanted lists. |
 | `core/parts` | `mapping.py` | RB→BA mapping from the Excel file + custom rules (cached per file mtime). |
 | | `custom_mapping.py` | Wildcard rules CSV (`*`, `**`, `?`). |
 | | `images.py` | Image lookup (BA cache → custom → Rebrickable), precompute, negative caches. |

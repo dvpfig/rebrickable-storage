@@ -35,8 +35,8 @@ st.set_page_config(
 PAGE_DEFS = [
     ("app_pages/1_Welcome.py", "Welcome", "🧩", "Welcome"),
     ("app_pages/2_Help_How_To.py", "Help", "📖", "Help_How_To"),
-    ("app_pages/3_My_Collection_Parts.py", "My Parts", "🏷️", "My_Collection_Parts"),
-    ("app_pages/4_My_Collection_Sets.py", "My Sets", "📦", "My_Collection_Sets"),
+    ("app_pages/3_My_Account.py", "My Account", "👤", "My_Account"),
+    ("app_pages/4_My_Parts_and_Sets.py", "My Parts & Sets", "🧱", "My_Parts_and_Sets"),
     ("app_pages/5_Find_Wanted_Parts.py", "Find Wanted Parts", "🔍", "Find_Wanted_Parts"),
 ]
 PAGES = [
@@ -45,7 +45,22 @@ PAGES = [
 ]
 # URL path segments of the pages as the browser sees them ("" = default page)
 PAGE_SLUGS = [""] + [url for _, _, _, url in PAGE_DEFS[1:]]
-pg = st.navigation(PAGES, position="top")
+
+
+# Old bookmarks of the pages merged in v0.11 (My Parts / My Sets)
+def _to_parts_and_sets():
+    st.switch_page("app_pages/4_My_Parts_and_Sets.py")
+
+
+def _to_sets_section():
+    st.switch_page("app_pages/4_My_Parts_and_Sets.py")
+
+
+REDIRECTS = [
+    st.Page(_to_parts_and_sets, title="My Parts", url_path="My_Collection_Parts", visibility="hidden"),
+    st.Page(_to_sets_section, title="My Sets", url_path="My_Collection_Sets", visibility="hidden"),
+]
+pg = st.navigation(PAGES + REDIRECTS, position="top")
 
 # Apply custom styles (works with both light and dark Streamlit themes)
 apply_custom_styles()

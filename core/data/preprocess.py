@@ -73,7 +73,7 @@ def read_csv_text(file) -> pd.DataFrame:
 
 
 SETS_LIST_HINT = (
-    "This is a **sets list** (column *Set Number*), not a parts list. Import it on **📦 My Sets**. "
+    "This is a **sets list** (column *Set Number*), not a parts list. Import it on **🧱 My Parts & Sets** (My Sets). "
     "To use the parts of a set here, export the set's parts list from Rebrickable (Part, Color, Quantity)."
 )
 

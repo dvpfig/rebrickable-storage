@@ -5,6 +5,14 @@
 Usability, speed and robustness release, based on a full review of the app on Streamlit 1.68.
 
 ### New
+* **New page layout** – **👤 My Account** (account, API key, colours, custom images, BrickArchitect
+  sync, custom mapping rules) and **🧱 My Parts & Sets** (parts lists, collection images, labels, then
+  sets and inventories) replace *My Parts* and *My Sets*; old links redirect.
+* **Change password and e-mail** on My Account (e-mail = login name: the account and its data move
+  to the new address, the session stays logged in).
+* **Sticker sheets are ignored** in wanted lists (Rebrickable *Stickers* category, list downloaded
+  automatically; option *Ignore sticker sheets*, the ignored sheets are listed).
+* **🔄 Retrieve selected** – download the inventories of selected sets only.
 * **One-click pickup list** – "🚀 Generate pickup list" runs the image precompute (only when the
   collection changed) and the matching together, with progress in a status box.
 * **Faster location cards** – each card is a fragment: changing a found count refreshes only that

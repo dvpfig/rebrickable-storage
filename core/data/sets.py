@@ -416,9 +416,10 @@ class SetsManager:
         return linked
 
     def fetch_all_inventories(self, api_client: Optional[RebrickableAPI],
-                             progress_callback=None) -> Dict:
+                             progress_callback=None, only=None) -> Dict:
         """
-        Fetch inventories for all sets in collection.
+        Fetch inventories for all sets in collection (or only the set
+        numbers in ``only``).
 
         Cached inventories are used first. Downloads are paced by the API
         client (about 1 request per second) and the loop stops at the first
@@ -428,15 +429,18 @@ class SetsManager:
             api_client: Configured API client, or None to only link cached inventories
             progress_callback: Optional callback for progress updates
                              Called with (current_index, total_sets, set_number, status)
+            only: Optional collection of set numbers to limit the run to
 
         Returns:
             Statistics dictionary with success/failure counts and errors.
             ``rate_limited`` is True when the loop was stopped by a 429.
         """
         sets = self.load_sets_metadata()
+        only = set(only) if only is not None else None
+        todo = [s for s in sets if only is None or s["set_number"] in only]
 
         stats = {
-            "total_sets": len(sets),
+            "total_sets": len(todo),
             "successful": 0,
             "failed": 0,
             "skipped": 0,
@@ -446,18 +450,18 @@ class SetsManager:
             "errors": []
         }
 
-        for idx, set_data in enumerate(sets):
+        for idx, set_data in enumerate(todo):
             set_number = set_data["set_number"]
 
             # Already linked and the shared file still exists
             if set_data.get("inventory_fetched", False) and self.load_inventory(set_number) is not None:
                 stats["skipped"] += 1
                 if progress_callback:
-                    progress_callback(idx + 1, len(sets), set_number, "skipped (cached)")
+                    progress_callback(idx + 1, len(todo), set_number, "skipped (cached)")
                 continue
 
             if progress_callback:
-                progress_callback(idx + 1, len(sets), set_number, "fetching")
+                progress_callback(idx + 1, len(todo), set_number, "fetching")
 
             try:
                 was_cached = self.load_inventory(set_number) is not None
@@ -466,7 +470,7 @@ class SetsManager:
                     stats["not_cached"] += 1
                     set_data["inventory_fetched"] = False
                     if progress_callback:
-                        progress_callback(idx + 1, len(sets), set_number, "not cached (no API key)")
+                        progress_callback(idx + 1, len(todo), set_number, "not cached (no API key)")
                     continue
 
                 self._apply_inventory_to_metadata(set_data, inventory)
@@ -476,7 +480,7 @@ class SetsManager:
                     stats["from_cache"] += 1
 
                 if progress_callback:
-                    progress_callback(idx + 1, len(sets), set_number, "success")
+                    progress_callback(idx + 1, len(todo), set_number, "success")
 
             except RateLimitError as e:
                 # Stop immediately - continuing would only produce more 429s
@@ -484,7 +488,7 @@ class SetsManager:
                 stats["failed"] += 1
                 stats["errors"].append(f"Set {set_number}: {str(e)} Stopped fetching remaining sets.")
                 if progress_callback:
-                    progress_callback(idx + 1, len(sets), set_number, f"rate limited: {str(e)}")
+                    progress_callback(idx + 1, len(todo), set_number, f"rate limited: {str(e)}")
                 break
 
             except APIError as e:
@@ -493,7 +497,7 @@ class SetsManager:
                 stats["failed"] += 1
 
                 if progress_callback:
-                    progress_callback(idx + 1, len(sets), set_number, f"failed: {str(e)}")
+                    progress_callback(idx + 1, len(todo), set_number, f"failed: {str(e)}")
 
             except Exception as e:
                 error_msg = f"Set {set_number}: Unexpected error - {str(e)}"
@@ -501,7 +505,7 @@ class SetsManager:
                 stats["failed"] += 1
 
                 if progress_callback:
-                    progress_callback(idx + 1, len(sets), set_number, f"error: {str(e)}")
+                    progress_callback(idx + 1, len(todo), set_number, f"error: {str(e)}")
 
         self.save_sets_metadata(sets)
         return stats

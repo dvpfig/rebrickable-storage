@@ -23,6 +23,7 @@ from core.state.progress_manager import ProgressManager
 from core.infrastructure.paths import init_paths, show_missing_mapping_error, safe_filename
 from core.infrastructure.session import short_key
 from core.parts.mapping import load_ba_mapping, build_rb_to_similar_parts_mapping, load_ba_part_names
+from core.data.stickers import load_sticker_parts
 from core.data.preprocess import load_wanted_files, load_collection_files, merge_wanted_collection, NOT_FOUND, NamedBytes
 from core.parts.images import precompute_location_images, fetch_wanted_part_images
 from core.data.colors import load_colors, build_color_lookup, render_color_cell
@@ -240,6 +241,20 @@ api_key = load_api_key(user_data_dir)
 
 st.markdown("---")
 
+def load_wanted(files):
+    """Wanted list with the spare / sticker sheet options applied."""
+    df = load_wanted_files(files, st.session_state.get("exclude_spares", False))
+    ignored = []
+    if st.session_state.get("exclude_stickers", True):
+        stickers = load_sticker_parts(paths.resources_dir)
+        if stickers:
+            mask = df["Part"].astype(str).isin(stickers)
+            ignored = sorted(df.loc[mask, "Part"].astype(str).unique())
+            df = df[~mask].reset_index(drop=True)
+    st.session_state["_ignored_stickers"] = ignored
+    return df
+
+
 # =====================================================================
 # 1 + 2: Inputs
 # =====================================================================
@@ -293,9 +308,17 @@ with col1:
         key="exclude_spares", persist_state="session",
         on_change=reset_pickup_state,
     )
+    exclude_stickers = st.checkbox(
+        "Ignore sticker sheets (Rebrickable category *Stickers*)",
+        value=True, key="exclude_stickers", persist_state="session",
+        on_change=reset_pickup_state,
+    )
     if wanted_files:
         try:
-            wanted_preview = load_wanted_files(wanted_files, exclude_spares)
+            wanted_preview = load_wanted(wanted_files)
+            ignored = st.session_state.get("_ignored_stickers") or []
+            if ignored:
+                st.caption(f"🏷️ Ignored {len(ignored)} sticker sheet(s): " + ", ".join(f"`{p}`" for p in ignored))
             st.success(
                 f"📋 **{len(wanted_preview)}** part/color lines · **{int(wanted_preview['Quantity_wanted'].sum())}** pieces "
                 f"from {', '.join(f'`{f.filename}`' for f in wanted_files)}"
@@ -328,12 +351,12 @@ with col2:
             # Inside a column Streamlit keeps chips on one horizontally scrolling
             # row by default; wrap so every selected list stays visible.
             wrap=True,
-            help="Uploaded on the My Parts page. Deselect lists you don't want to search in.",
+            help="Uploaded on the My Parts & Sets page. Deselect lists you don't want to search in.",
         )
     else:
         selected_names = []
-        st.info("📭 No parts lists yet. Upload them on the **My Parts** page.")
-        st.page_link("app_pages/3_My_Collection_Parts.py", label="Go to My Parts", icon="🏷️")
+        st.info("📭 No parts lists yet. Upload them on the **My Parts & Sets** page.")
+        st.page_link("app_pages/4_My_Parts_and_Sets.py", label="Go to My Parts & Sets", icon="🧱")
     with st.expander("➕ Use an extra parts list just for this search (not saved)"):
         extra_uploads = st.file_uploader(
             "Upload Collection CSVs", type=["csv"], max_upload_size=upload_limit_mb(), accept_multiple_files=True, key="collection_uploader",
@@ -509,7 +532,7 @@ if search_mode == "A":
         st.info("ℹ️ The selected parts lists changed — generate the pickup list again.")
 
     if not collection_files_stream and not restored:
-        st.info("📤 Select at least one parts list (or upload one on **My Parts**) to search your collection.")
+        st.info("📤 Select at least one parts list (or upload one on **My Parts & Sets**) to search your collection.")
     elif not wanted_files and not restored:
         st.info("📤 Upload the wanted parts list of your MOC above to start.")
     elif not restored:
@@ -614,7 +637,7 @@ if search_mode == "A":
                 st.session_state["start_processing"] = False
                 st.rerun()
             try:
-                wanted = load_wanted_files(wanted_files, exclude_spares)
+                wanted = load_wanted(wanted_files)
             except Exception as e:
                 st.error(f"Error parsing the wanted list: {e}")
                 st.stop()
@@ -720,7 +743,7 @@ else:
     else:
         sets_manager = SetsManager(user_data_dir, paths.cache_set_inventories)
         try:
-            wanted = load_wanted_files(wanted_files, exclude_spares).copy()
+            wanted = load_wanted(wanted_files).copy()
         except Exception as e:
             st.error(f"❌ {e}")
             st.stop()
