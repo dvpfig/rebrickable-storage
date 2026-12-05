@@ -11,6 +11,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Set, Optional
 import logging
 
+# Parts recently looked up on Rebrickable without result (process-wide, avoids
+# repeating the same API call on every rerun of the pickup list)
+_RB_ON_DEMAND_MISSES: Dict[str, float] = {}
+_RB_MISS_TTL = 3600  # seconds
+
 # Configuration
 MAX_WORKERS = 10  # Thread pool size for parallel image fetching
 TIMEOUT = 4  # HTTP request timeout in seconds
@@ -642,14 +647,22 @@ def fetch_wanted_part_images(merged_df_serialized: bytes, ba_mapping, cache_imag
         part_mapping[part_str] = part_mapped
 
     # Delegate to cached function with pre-resolved mappings
-    return _fetch_images_for_parts(
-        tuple(sorted(part_mapping.items())),
-        cache_images_dir,
+    args = (tuple(sorted(part_mapping.items())), cache_images_dir)
+    kwargs = dict(
         user_uploaded_dir=user_uploaded_dir,
         cache_rb_dir=cache_rb_dir,
         api_key=api_key,
         user_data_dir=user_data_dir
     )
+    result, stats = _fetch_images_for_parts(*args, **kwargs)
+    if stats.get("rb_rate_limit_errors") or stats.get("rb_other_errors"):
+        # Don't keep a result with temporary failures cached forever: the
+        # next run retries (images already downloaded come from disk).
+        try:
+            _fetch_images_for_parts.clear(*args, **kwargs)
+        except Exception:
+            pass
+    return result, stats
 
 
 
@@ -684,8 +697,12 @@ def save_user_uploaded_image(uploaded_file, part_num: str, user_uploaded_dir: Pa
         if file_ext == 'jpeg':
             file_ext = 'jpg'
         
-        # Save file with part number as filename
-        save_path = user_uploaded_dir / f"{part_num}.{file_ext}"
+        if file_ext not in ("png", "jpg"):
+            file_ext = "png"
+
+        # Save file with part number as filename (no path separators)
+        from core.infrastructure.paths import safe_filename
+        save_path = user_uploaded_dir / safe_filename(f"{part_num}.{file_ext}")
         with open(save_path, "wb") as f:
             f.write(uploaded_file.getbuffer())
         
@@ -765,7 +782,8 @@ def upload_custom_images(uploaded_files, user_uploaded_dir: Path) -> dict:
     if not uploaded_files:
         return {"total": 0, "new": 0, "overwritten": 0, "failed": 0}
 
-    from core.security import validate_image_file
+    from core.auth.security import validate_image_file
+    from core.infrastructure.paths import safe_filename
     
     # Ensure directory exists
     user_uploaded_dir.mkdir(parents=True, exist_ok=True)
@@ -780,8 +798,17 @@ def upload_custom_images(uploaded_files, user_uploaded_dir: Path) -> dict:
             stats["failed"] += 1
             continue
         
-        # Check if file already exists
-        target_path = user_uploaded_dir / uploaded_file.name
+        # Normalised, safe file name (lookup expects lowercase .png / .jpg)
+        name = safe_filename(uploaded_file.name, default="image.png")
+        stem, _, ext = name.rpartition(".")
+        ext = ext.lower()
+        if ext == "jpeg":
+            ext = "jpg"
+        if not stem or ext not in ("png", "jpg"):
+            st.warning(f"⚠️ Skipped {uploaded_file.name}: unsupported file name")
+            stats["failed"] += 1
+            continue
+        target_path = user_uploaded_dir / f"{stem}.{ext}"
         is_overwrite = target_path.exists()
 
         try:
@@ -881,14 +908,21 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
     Returns:
         Path string to the cached image, or None if not available
     """
+    import time
+    from core.infrastructure.paths import safe_filename
+
     # 1. Check cache first
-    cached_png = cache_rb_dir / f"{rb_part_num}.png"
+    cached_png = cache_rb_dir / safe_filename(f"{rb_part_num}.png")
     if cached_png.exists():
         return str(cached_png)
 
-    # 2. Fetch from Rebrickable API
+    # 2. Fetch from Rebrickable API (unless recently found missing)
     if not api_key:
         return None
+    missed_at = _RB_ON_DEMAND_MISSES.get(rb_part_num)
+    if missed_at and time.time() - missed_at < _RB_MISS_TTL:
+        return None
+    _RB_ON_DEMAND_MISSES[rb_part_num] = time.time()
 
     try:
         from core.external.rebrickable_api import RebrickableAPI, APIError, RateLimitError
@@ -904,6 +938,7 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
             cache_rb_dir.mkdir(parents=True, exist_ok=True)
             with open(cached_png, "wb") as f:
                 f.write(img_data)
+            _RB_ON_DEMAND_MISSES.pop(rb_part_num, None)
             return str(cached_png)
     except Exception as e:
         logger.warning(f"Failed to fetch RB image for {rb_part_num}: {e}")

@@ -13,6 +13,81 @@ from typing import List, Tuple, Dict
 _PR_PAT_PATTERN = re.compile(r'(pr|pat)\d+', re.IGNORECASE)
 
 
+def _current_api_key():
+    """Rebrickable API key of the logged-in user (read once per script run)."""
+    import streamlit as st
+    from core.infrastructure.paths import init_paths
+    from core.auth.api_keys import load_api_key
+    username = st.session_state.get("username")
+    if not username:
+        return None
+    return load_api_key(init_paths().user_data_dir / username)
+
+
+def _cache_rb_dir():
+    from core.infrastructure.paths import init_paths
+    return init_paths().cache_images_rb
+
+
+def _color_name(color_id, color_lookup) -> str:
+    try:
+        return color_lookup.get(int(color_id), {}).get("name", str(color_id))
+    except (TypeError, ValueError):
+        return str(color_id)
+
+
+def missing_quantities(merged_df: pd.DataFrame) -> Dict[Tuple[str, str], int]:
+    """
+    Missing quantity per (part, color_id) over all locations:
+    wanted - (exact + similar parts available in the collection), >= 0.
+    """
+    if merged_df is None or merged_df.empty:
+        return {}
+    df = merged_df.copy()
+    df["_part"] = df["Part"].astype(str)
+    df["_color"] = df["Color"].astype(str)
+    have = df.get("Quantity_have", 0)
+    similar = df.get("Quantity_similar", 0)
+    df["_avail"] = pd.to_numeric(have, errors="coerce").fillna(0) + pd.to_numeric(similar, errors="coerce").fillna(0)
+    grouped = df.groupby(["_part", "_color"]).agg(wanted=("Quantity_wanted", "max"), avail=("_avail", "sum"))
+    return {
+        key: int(max(0, row.wanted - row.avail))
+        for key, row in grouped.iterrows()
+    }
+
+
+def select_sets_widget(sets_list: list, key: str, label: str = "Sets to search") -> list:
+    """
+    One multiselect for all sets that have an inventory (replaces one
+    checkbox per set). The selection is kept for the whole session.
+    """
+    import streamlit as st
+    fetched = [s for s in sets_list if s.get("inventory_fetched", False)]
+    if not fetched:
+        return []
+    options = [s["set_number"] for s in fetched]
+    names = {s["set_number"]: f"{s['set_number']} – {s.get('set_name') or ''} ({s.get('part_count', 0)} parts)" for s in fetched}
+    sources = sorted({s.get("source_csv", "") for s in fetched})
+    col_src, col_btn = st.columns([3, 1])
+    with col_src:
+        src = st.selectbox("Quick select a source group", ["—"] + sources, key=f"{key}_src")
+    with col_btn:
+        st.write("")
+        if st.button("➕ Add group", key=f"{key}_add_src", disabled=src == "—", width="stretch"):
+            current = list(st.session_state.get(key, []))
+            for s in fetched:
+                if s.get("source_csv") == src and s["set_number"] not in current:
+                    current.append(s["set_number"])
+            st.session_state[key] = current
+            st.rerun()
+    if key in st.session_state:
+        st.session_state[key] = [n for n in st.session_state[key] if n in names]
+    return st.multiselect(
+        label, options=options, format_func=lambda n: names.get(n, n), key=key,
+        placeholder="Choose sets (or use “Select all”)", persist_state="session",
+    )
+
+
 def has_pr_or_pat_suffix(part_num: str) -> bool:
     """Check if a part number contains a pr{number} or pat{number} suffix."""
     return bool(_PR_PAT_PATTERN.search(str(part_num)))
@@ -57,188 +132,20 @@ def render_rb_image_button(part_num: str, context_key: str, cache_rb_dir, api_ke
     if st.button("🔍 See RB image", key=btn_key, type="secondary"):
         rb_path = fetch_rb_image_on_demand(str(part_num), cache_rb_dir, api_key)
         st.session_state["rb_images_shown"][state_key] = rb_path
-        st.rerun()
+        _rerun_here()
 
 
 def get_unfound_parts(merged_df: pd.DataFrame, color_lookup: Dict = None) -> List[Tuple[str, str]]:
     """
-    Extract parts that are not found or have insufficient quantities.
-    
-    This function identifies parts from the merged dataframe that either:
-    - Are not available in the collection (Available = False)
-    - Have insufficient quantity (Quantity_have + Quantity_similar < Quantity_wanted)
-    
-    Args:
-        merged_df: Merged dataframe containing wanted parts and collection matches
-        color_lookup: Optional dictionary mapping color IDs to color info (with 'name' key)
-        
-    Returns:
-        List of (part_number, color_name) tuples for parts that need to be found.
-        Color is returned as color name (string) for API compatibility.
-        
-    Requirements: 7.2, 7.8
+    Parts (part, color_name) whose total availability over all locations
+    (exact + similar) is below the wanted quantity.
     """
-    unfound_parts = []
-    
-    for _, row in merged_df.iterrows():
-        qty_wanted = int(row.get("Quantity_wanted", 0))
-        qty_have = int(row.get("Quantity_have", 0))
-        qty_similar = int(row.get("Quantity_similar", 0))
-        available = row.get("Available", False)
-        
-        # Check if part is not found or has insufficient quantity (including similar parts)
-        total_available = qty_have + qty_similar
-        if not available or total_available < qty_wanted:
-            part_num = str(row["Part"])
-            color_id = row["Color"]
-            
-            # Convert color ID to color name if color_lookup is provided
-            if color_lookup is not None:
-                try:
-                    color_id_int = int(color_id)
-                    color_info = color_lookup.get(color_id_int, {})
-                    color_name = color_info.get("name", str(color_id))
-                except (ValueError, TypeError):
-                    # If conversion fails, use the value as-is
-                    color_name = str(color_id)
-            else:
-                # No lookup provided, use color ID as string
-                color_name = str(color_id)
-            
-            unfound_parts.append((part_num, color_name))
-    
-    # Remove duplicates while preserving order
-    seen = set()
-    unique_unfound = []
-    for part in unfound_parts:
-        if part not in seen:
-            seen.add(part)
-            unique_unfound.append(part)
-    
-    return unique_unfound
-
-import re
-
-_PR_PAT_PATTERN = re.compile(r'(pr|pat)\d+', re.IGNORECASE)
-
-
-def has_pr_or_pat_suffix(part_num: str) -> bool:
-    """Check if a part number contains a pr{number} or pat{number} suffix."""
-    return bool(_PR_PAT_PATTERN.search(str(part_num)))
-
-
-def render_rb_image_button(part_num: str, context_key: str, cache_rb_dir, api_key: str = None) -> None:
-    """
-    Render a 'See RB image' button next to the BA image for parts with pr/pat suffixes.
-
-    When clicked, fetches the RB image on demand and stores the state so it persists
-    across card collapse/expand. State is stored in session_state["rb_images_shown"].
-
-    Args:
-        part_num: The RB part number
-        context_key: A unique context string to differentiate same part in different sections
-        cache_rb_dir: Path to Rebrickable image cache directory
-        api_key: Rebrickable API key
-    """
-    import streamlit as st
-    from core.parts.images import fetch_rb_image_on_demand
-
-    if not has_pr_or_pat_suffix(part_num):
-        return
-
-    # Initialize session state for tracking shown RB images
-    if "rb_images_shown" not in st.session_state:
-        st.session_state["rb_images_shown"] = {}
-
-    state_key = f"rb_{part_num}_{context_key}"
-
-    # Check if already shown (persists across collapse/expand)
-    if state_key in st.session_state["rb_images_shown"]:
-        rb_path = st.session_state["rb_images_shown"][state_key]
-        if rb_path:
-            st.image(rb_path, width=100, caption="RB image")
-        else:
-            st.caption("⚠️ RB image not available")
-        return
-
-    # Show button - only fetch when clicked
-    btn_key = f"btn_rb_{part_num}_{context_key}"
-    if st.button("🔍 See RB image", key=btn_key, type="secondary"):
-        rb_path = fetch_rb_image_on_demand(str(part_num), cache_rb_dir, api_key)
-        st.session_state["rb_images_shown"][state_key] = rb_path
-        st.rerun()
-
-
-
-
-
-def merge_set_results(original_df: pd.DataFrame, set_results: Dict) -> pd.DataFrame:
-    """
-    Merge set search results into the original dataframe.
-    
-    This function combines set-based part locations with the original pickup list
-    while preserving all original results. Set locations are added as new rows
-    with the format "Set {set_number} - {set_name}".
-    
-    Args:
-        original_df: Original merged dataframe from pickup list generation
-        set_results: Dictionary mapping (part_num, color_name) to list of set locations
-                    Each location is a dict with keys: set_number, set_name, quantity
-        
-    Returns:
-        Updated dataframe with set-based locations added as new rows
-        
-    Requirements: 7.2, 7.8, 8.1, 8.2, 8.3
-    """
-    # Create a copy to avoid modifying the original
-    result_df = original_df.copy()
-    
-    # Collect new rows for set-based locations
-    new_rows = []
-    
-    for (part_num, color_name), locations in set_results.items():
-        # Find the original row for this part/color combination
-        # Color field contains color names (strings like "White", "Black")
-        matching_rows = original_df[
-            (original_df["Part"].astype(str) == str(part_num)) & 
-            (original_df["Color"].astype(str) == str(color_name))
-        ]
-        
-        if matching_rows.empty:
-            continue
-        
-        # Use the first matching row as a template
-        template_row = matching_rows.iloc[0].to_dict()
-        
-        # Create a new row for each set location
-        for location_info in locations:
-            new_row = template_row.copy()
-            
-            # Update location-specific fields
-            set_number = location_info.get("set_number", "")
-            set_name = location_info.get("set_name", "")
-            quantity = location_info.get("quantity", 0)
-            
-            # Format location as "Set {set_number} - {set_name}" (Requirement 8.1)
-            new_row["Location"] = f"Set {set_number} - {set_name}"
-            # Show quantity available in each set (Requirement 8.2)
-            new_row["Quantity_have"] = quantity
-            new_row["Available"] = True
-            
-            # Reset found counts for set-based locations
-            if "Found" in new_row:
-                new_row["Found"] = 0
-            if "Complete" in new_row:
-                new_row["Complete"] = False
-            
-            new_rows.append(new_row)
-    
-    # Append new rows to the result dataframe (Requirement 8.3 - maintain separation)
-    if new_rows:
-        new_rows_df = pd.DataFrame(new_rows)
-        result_df = pd.concat([result_df, new_rows_df], ignore_index=True)
-    
-    return result_df
+    result = []
+    for (part, color), missing in missing_quantities(merged_df).items():
+        if missing > 0:
+            name = _color_name(color, color_lookup) if color_lookup is not None else str(color)
+            result.append((part, name))
+    return list(dict.fromkeys(result))
 
 
 def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
@@ -270,6 +177,10 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
     if "set_found_counts" not in st.session_state:
         st.session_state["set_found_counts"] = {}
 
+    missing_by_part = missing_quantities(merged_df)
+    api_key = _current_api_key()
+    cache_rb_dir = _cache_rb_dir()
+
     # Reorganize results by set
     sets_dict = {}
     for (part_num, color_name), locations in set_results.items():
@@ -283,19 +194,7 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
 
             color_id = color_name_to_id.get(color_name)
 
-            # Find wanted and have quantities from merged_df
-            qty_wanted = 0
-            qty_have = 0
-            if color_id is not None:
-                matching_rows = merged_df[
-                    (merged_df["Part"].astype(str) == str(part_num)) &
-                    (merged_df["Color"].astype(str) == str(color_id))
-                ]
-                if not matching_rows.empty:
-                    qty_wanted = int(matching_rows.iloc[0].get("Quantity_wanted", 0))
-                    qty_have = int(matching_rows.iloc[0].get("Quantity_have", 0))
-
-            qty_missing = max(0, qty_wanted - qty_have)
+            qty_missing = missing_by_part.get((str(part_num), str(color_id)), 0) if color_id is not None else 0
 
             sets_dict[set_key].append({
                 "part_num": part_num,
@@ -318,8 +217,9 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
         sets_dict[set_key] = list(seen.values())
 
     # Display each set with its parts (layout matching location cards)
+    expand_all = len(sets_dict) <= 3
     for set_key, parts_list in sorted(sets_dict.items()):
-        with st.expander(f"📦 {set_key} ({len(parts_list)} part type(s))", expanded=True):
+        with st.expander(f"📦 {set_key} ({len(parts_list)} part type(s))", expanded=expand_all):
             for part_info in parts_list:
                 part_num = part_info["part_num"]
                 color_name = part_info["color_name"]
@@ -347,12 +247,7 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
                             else:
                                 st.text("🚫 No image")
                         with img_col_rb:
-                            from core.infrastructure.paths import init_paths
-                            from core.auth.api_keys import load_api_key
-                            _paths = init_paths()
-                            _username = st.session_state.get("username")
-                            _api_key = load_api_key(_paths.user_data_dir / _username) if _username else None
-                            render_rb_image_button(str(part_num), f"set_{set_key}", _paths.cache_images_rb, _api_key)
+                            render_rb_image_button(str(part_num), f"set_{set_key}", cache_rb_dir, api_key)
                     else:
                         if img_url:
                             st.image(img_url, width=100)
@@ -394,193 +289,77 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
                     cols[2].markdown(available_display)
 
                     widget_key = short_key("set_found", part_num, color_name, set_key)
-                    new_found = cols[3].number_input(
-                        " ", min_value=0, max_value=max(max_found, 1), value=int(current_found), step=1,
-                        key=widget_key, label_visibility="collapsed"
-                    )
+                    max_allowed = max(max_found, 1)
+                    current_found = min(int(current_found), max_allowed)
+                    if widget_key in st.session_state and st.session_state[widget_key] > max_allowed:
+                        st.session_state[widget_key] = max_allowed
+                    _kwargs = dict(label=" ", min_value=0, max_value=max_allowed, step=1,
+                                   key=widget_key, label_visibility="collapsed")
+                    if widget_key not in st.session_state:
+                        _kwargs["value"] = current_found
+                    new_found = cols[3].number_input(**_kwargs)
                     if int(new_found) != int(current_found):
                         if "set_found_counts" not in st.session_state:
                             st.session_state["set_found_counts"] = {}
                         st.session_state["set_found_counts"][found_key] = int(new_found)
 
-                    complete = new_found >= qty_missing
+                    target = max(max_found, 0)
+                    complete = target > 0 and new_found >= target
                     cols[3].markdown(
-                        f"✅ Found all ({new_found}/{qty_missing})"
+                        f"✅ Found all ({new_found}/{target})"
                         if complete
-                        else f"**Found:** {new_found}/{qty_missing}"
+                        else f"**Found:** {new_found}/{target}"
                     )
 
                 st.markdown("---")
 
 
 
+def _all_sets(sets_manager) -> list:
+    import streamlit as st
+    if st.session_state.get("sets_data_loaded", False) and st.session_state.get("sets_metadata") is not None:
+        return st.session_state["sets_metadata"]
+    return sets_manager.load_sets_metadata()
+
+
 def render_set_search_section(merged_df: pd.DataFrame, sets_manager, color_lookup: Dict) -> None:
     """
-    Render set search interface for parts not found or insufficient.
-    
-    This function displays a UI section that allows users to search for wanted parts
-    within their owned LEGO sets. It only appears when there are parts that are not
-    found or have insufficient quantities in the loose parts collection.
-    
-    The interface includes:
-    - "Include Owned Sets" button to trigger the set selection interface
-    - Set selection checkboxes grouped by source CSV
-    - "Search Selected Sets" button to execute the search
-    - Results display with set-based locations
-    
-    Args:
-        merged_df: Merged dataframe containing wanted parts and collection matches
-        sets_manager: SetsManager instance for accessing set data
-        color_lookup: Dictionary mapping color IDs to color info (for ID->name conversion)
+    Search the parts that are missing / insufficient in the loose parts
+    collection inside the user's owned sets (Alternative A).
     """
     import streamlit as st
-    
-    # Get unfound parts (with color names for API compatibility)
+
     unfound_parts = get_unfound_parts(merged_df, color_lookup)
-    
-    # Only show this section if there are unfound parts
     if not unfound_parts:
         return
-    
+
     st.markdown("---")
-    st.markdown("### 📦 Search in Owned Sets")
-    
-    # Check if user has any sets with fetched inventories
-    # Use session state if available, otherwise load from disk
-    if st.session_state.get("sets_data_loaded", False) and st.session_state.get("sets_metadata") is not None:
-        all_sets = st.session_state["sets_metadata"]
-        # Group by source
-        sets_by_source = {}
-        for set_data in all_sets:
-            source = set_data["source_csv"]
-            if source not in sets_by_source:
-                sets_by_source[source] = []
-            sets_by_source[source].append(set_data)
-    else:
-        sets_by_source = sets_manager.get_sets_by_source()
-    
-    available_sets = []
-    for source, sets_list in sets_by_source.items():
-        for set_data in sets_list:
-            if set_data.get("inventory_fetched", False):
-                available_sets.append(set_data)
-    
-    if not available_sets:
-        st.info("📭 No set inventories available. Add sets and retrieve inventories on the 'My Collection - Sets' page.")
+    st.markdown("### 📦 Search Missing Parts in Owned Sets")
+
+    all_sets = _all_sets(sets_manager)
+    if not any(s.get("inventory_fetched", False) for s in all_sets):
+        st.info("📭 No set inventories available. Add sets and retrieve inventories on the **My Sets** page.")
         return
-    
-    # Display info about unfound parts
-    st.markdown(f"**{len(unfound_parts)} part(s)** not found or insufficient in your loose parts collection.")
-    
-    # Initialize session state for set search UI
-    if "show_set_selection" not in st.session_state:
-        st.session_state["show_set_selection"] = False
-    
-    # "Include Owned Sets" button
-    if not st.session_state["show_set_selection"]:
-        if st.button("🔍 Include Owned Sets", key="include_owned_sets_btn", type="primary"):
-            st.session_state["show_set_selection"] = True
-            st.rerun()
-        return
-    
-    # Set selection interface
-    st.markdown("#### Select Sets to Search")
-    st.markdown("Choose which sets to search for the missing parts:")
-    
-    # Initialize selected sets in session state
-    if "selected_sets_for_search" not in st.session_state:
-        st.session_state["selected_sets_for_search"] = set()
-    
-    # Group sets by source CSV and display with checkboxes
-    for source_name, sets_list in sorted(sets_by_source.items()):
-        # Filter to only sets with fetched inventories
-        fetched_sets = [s for s in sets_list if s.get("inventory_fetched", False)]
-        
-        if not fetched_sets:
-            continue
-        
-        with st.expander(f"📁 {source_name} ({len(fetched_sets)} set(s))", expanded=True):
-            # "Select All" / "Deselect All" for this source
-            col1, col2 = st.columns([1, 1])
-            with col1:
-                if st.button(f"Select All", key=f"select_all_{source_name}"):
-                    for set_data in fetched_sets:
-                        set_num = set_data["set_number"]
-                        st.session_state["selected_sets_for_search"].add(set_num)
-                        # Sync the checkbox widget state so it doesn't override on rerun
-                        st.session_state[f"set_checkbox_{set_num}"] = True
-                    st.rerun()
-            with col2:
-                if st.button(f"Deselect All", key=f"deselect_all_{source_name}"):
-                    for set_data in fetched_sets:
-                        set_num = set_data["set_number"]
-                        st.session_state["selected_sets_for_search"].discard(set_num)
-                        # Sync the checkbox widget state so it doesn't override on rerun
-                        st.session_state[f"set_checkbox_{set_num}"] = False
-                    st.rerun()
-            
-            # Display checkboxes for each set
-            for set_data in fetched_sets:
-                set_number = set_data["set_number"]
-                set_name = set_data.get("set_name", set_number)
-                part_count = set_data.get("part_count", 0)
-                
-                checkbox_label = f"{set_number} - {set_name} ({part_count} parts)"
-                
-                # Use on_change callback to sync checkbox state back to selected_sets_for_search
-                def sync_checkbox_to_set(set_num=set_number):
-                    cb_key = f"set_checkbox_{set_num}"
-                    if st.session_state.get(cb_key, False):
-                        st.session_state["selected_sets_for_search"].add(set_num)
-                    else:
-                        st.session_state["selected_sets_for_search"].discard(set_num)
-                
-                is_selected = set_number in st.session_state["selected_sets_for_search"]
-                st.checkbox(
-                    checkbox_label, 
-                    value=is_selected, 
-                    key=f"set_checkbox_{set_number}",
-                    on_change=sync_checkbox_to_set,
-                    args=(set_number,)
+
+    st.markdown(f"**{len(unfound_parts)} part/color combination(s)** are missing or insufficient in your loose parts.")
+    with st.expander("🔍 Choose sets and search", expanded=bool(st.session_state.get("set_search_results"))):
+        selected = select_sets_widget(all_sets, key="selected_sets_for_search")
+        c1, c2 = st.columns([1, 1])
+        if c1.button(f"🔍 Search {len(selected)} set(s)", key="search_sets_btn", type="primary", disabled=not selected):
+            with st.spinner(f"Searching {len(selected)} set(s)..."):
+                set_results = sets_manager.search_parts(
+                    unfound_parts,
+                    selected_sets=list(selected),
+                    inventories_cache=st.session_state.get("sets_inventories_cache", {}),
                 )
-    
-    # Action buttons
-    st.markdown("---")
-    col1, col2 = st.columns([1, 1])
-    
-    with col1:
-        # "Search Selected Sets" button
-        selected_count = len(st.session_state["selected_sets_for_search"])
-        if selected_count == 0:
-            st.button("🔍 Search Selected Sets", key="search_sets_btn", disabled=True, type="primary")
-        else:
-            if st.button(f"🔍 Search Selected Sets ({selected_count})", key="search_sets_btn", type="primary"):
-                with st.spinner(f"Searching {selected_count} set(s)..."):
-                    # Get cached inventories from session state
-                    inventories_cache = st.session_state.get("sets_inventories_cache", {})
-                    
-                    # Search in selected sets with part/color combinations
-                    selected_sets_list = list(st.session_state["selected_sets_for_search"])
-                    set_results = sets_manager.search_parts(
-                        unfound_parts,  # Pass the full list of (part_num, color) tuples
-                        selected_sets=selected_sets_list,
-                        inventories_cache=inventories_cache
-                    )
-                    
-                    # Store results separately (don't merge into merged_df)
-                    if set_results:
-                        st.session_state["set_search_results"] = set_results
-                        st.success(f"✅ Found parts in {len(set_results)} part/color combination(s)!")
-                        st.rerun()
-                    else:
-                        st.session_state["set_search_results"] = {}
-                        st.warning("No matching parts found in selected sets.")
-    
-    with col2:
-        # "Cancel" button
-        if st.button("❌ Cancel", key="cancel_set_search_btn", help="Close set selection"):
-            st.session_state["show_set_selection"] = False
-            st.session_state["selected_sets_for_search"] = set()
+            st.session_state["set_search_results"] = set_results or {}
+            if set_results:
+                st.toast(f"✅ Found {len(set_results)} part/color combination(s) in your sets")
+            else:
+                st.toast("No matching parts found in the selected sets", icon="ℹ️")
+            st.rerun()
+        if st.session_state.get("set_search_results") and c2.button("✖ Clear set results", key="clear_set_results"):
+            st.session_state["set_search_results"] = {}
             st.rerun()
 
 
@@ -621,12 +400,7 @@ def render_second_location_parts(location: str, second_loc_rows: list, color_loo
                     else:
                         st.text("🚫 No image")
                 with img_col_rb:
-                    from core.infrastructure.paths import init_paths
-                    from core.auth.api_keys import load_api_key
-                    _paths = init_paths()
-                    _username = st.session_state.get("username")
-                    _api_key = load_api_key(_paths.user_data_dir / _username) if _username else None
-                    render_rb_image_button(str(sl_part_num), f"sl_{location}", _paths.cache_images_rb, _api_key)
+                    render_rb_image_button(str(sl_part_num), f"sl_{location}", _cache_rb_dir(), _current_api_key())
             else:
                 if img_url:
                     st.image(img_url, width=100)
@@ -667,7 +441,7 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
     import streamlit as st
     from core.infrastructure.session import short_key
     from core.data.colors import render_color_cell
-    from core.parts.images import save_user_uploaded_image, precompute_location_images, fetch_wanted_part_images
+    from core.parts.images import save_user_uploaded_image
     
     img_url = st.session_state.get("part_images_map", {}).get(str(part_num), "")
     ba_name = part_group["BA_part_name"].iloc[0] if "BA_part_name" in part_group.columns else ""
@@ -684,11 +458,8 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
             st.markdown(f"(replace with {replacement_parts})")
 
         if _has_print:
-            from core.infrastructure.paths import init_paths
-            from core.auth.api_keys import load_api_key
-            _paths = init_paths()
-            _username = st.session_state.get("username")
-            _api_key = load_api_key(_paths.user_data_dir / _username) if _username else None
+            _api_key = _current_api_key()
+            _rb_dir = _cache_rb_dir()
 
             if img_url:
                 # Category 1: Has BA image — show BA + optional RB side by side
@@ -696,11 +467,15 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
                 with img_col_ba:
                     st.image(img_url, width=80)
                 with img_col_rb:
-                    render_rb_image_button(str(part_num), f"loc_{location}", _paths.cache_images_rb, _api_key)
+                    render_rb_image_button(str(part_num), f"loc_{location}", _rb_dir, _api_key)
             else:
-                # Category 2: No BA image at all — auto-fetch RB image as primary
+                # Category 2: No BA image at all — auto-fetch RB image once per session
                 from core.parts.images import fetch_rb_image_on_demand
-                rb_img_path = fetch_rb_image_on_demand(str(part_num), _paths.cache_images_rb, _api_key)
+                shown = st.session_state.setdefault("rb_images_shown", {})
+                auto_key = f"auto_{part_num}"
+                if auto_key not in shown:
+                    shown[auto_key] = fetch_rb_image_on_demand(str(part_num), _rb_dir, _api_key)
+                rb_img_path = shown[auto_key]
                 if rb_img_path:
                     st.image(rb_img_path, width=100, caption="RB image")
                 else:
@@ -720,10 +495,14 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
                 )
                 if uploaded_file is not None:
                     if save_user_uploaded_image(uploaded_file, str(part_num), user_uploaded_images_dir):
-                        st.success("✅ Image saved!")
-                        precompute_location_images.clear()
-                        fetch_wanted_part_images.clear()
-                        st.rerun()
+                        from core.parts.images import _fetch_images_for_parts
+                        from core.infrastructure.paths import safe_filename
+                        _fetch_images_for_parts.clear()
+                        ext = uploaded_file.name.rsplit(".", 1)[-1].lower().replace("jpeg", "jpg")
+                        saved = user_uploaded_images_dir / safe_filename(f"{part_num}.{ext if ext in ('png', 'jpg') else 'png'}")
+                        st.session_state.setdefault("part_images_map", {})[str(part_num)] = str(saved)
+                        st.toast("✅ Image saved")
+                        _rerun_here()
                     else:
                         st.error("❌ Failed to save image")
     
@@ -794,7 +573,10 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
             )
             
             # Show alternative colors
-            alt_key = (str(row["Part"]), int(row["Color"]), str(row["Location"]))
+            try:
+                alt_key = (str(row["Part"]), int(row["Color"]), str(row["Location"]))
+            except (TypeError, ValueError):
+                alt_key = None
             if alt_key in alternative_colors and (not row["Available"] or qty_have < qty_wanted):
                 alternatives = alternative_colors[alt_key]
                 if alternatives:
@@ -814,6 +596,16 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
                             else:
                                 similarity = "Different"
                             alt_cols[2].markdown(f"*{similarity}*")
+
+
+def _rerun_here() -> None:
+    """Rerun only the current fragment when inside one, otherwise the app."""
+    import streamlit as st
+    from streamlit.errors import StreamlitAPIException
+    try:
+        st.rerun(scope="fragment")
+    except StreamlitAPIException:
+        st.rerun()
 
 
 def _mark_all_found(loc_group, short_key_fn) -> None:
@@ -899,13 +691,8 @@ def render_missing_parts_export(merged: pd.DataFrame) -> None:
 
 def render_direct_set_search_section(wanted_parts: list, sets_manager) -> None:
     """
-    Render set search interface for Alternative B (search in owned sets only).
-    
-    Unlike render_set_search_section, this does not depend on a merged_df.
-    It takes a pre-built list of (part_num, color_name) tuples and searches
-    directly in owned sets. Uses separate session state keys (*_b) to avoid
-    conflicts with Alternative A.
-    
+    Set search for Alternative B (search in owned sets only).
+
     Args:
         wanted_parts: List of (part_number, color_name) tuples to search for
         sets_manager: SetsManager instance for accessing set data
@@ -916,111 +703,28 @@ def render_direct_set_search_section(wanted_parts: list, sets_manager) -> None:
         st.info("No wanted parts to search for.")
         return
 
-    # Load sets metadata
-    if st.session_state.get("sets_data_loaded", False) and st.session_state.get("sets_metadata") is not None:
-        all_sets = st.session_state["sets_metadata"]
-        sets_by_source = {}
-        for set_data in all_sets:
-            source = set_data["source_csv"]
-            if source not in sets_by_source:
-                sets_by_source[source] = []
-            sets_by_source[source].append(set_data)
-    else:
-        sets_by_source = sets_manager.get_sets_by_source()
-
-    if not sets_by_source:
-        st.info("📭 No sets found. Add sets on the 'My Collection - Sets' page.")
+    all_sets = _all_sets(sets_manager)
+    if not all_sets:
+        st.info("📭 No sets found. Add sets on the **My Sets** page.")
         return
-
-    total_fetched = sum(
-        1 for sets_list in sets_by_source.values()
-        for s in sets_list if s.get("inventory_fetched", False)
-    )
-    if total_fetched == 0:
-        st.info("📭 No set inventories available. Add sets and retrieve inventories on the 'My Collection - Sets' page.")
+    fetched = [s for s in all_sets if s.get("inventory_fetched", False)]
+    if not fetched:
+        st.info("📭 No set inventories available. Retrieve inventories on the **My Sets** page.")
         return
+    pending = len(all_sets) - len(fetched)
+    if pending:
+        st.caption(f"⚠️ {pending} set(s) without inventory are not listed — retrieve them on the **My Sets** page.")
 
-    # Set selection interface
-    st.markdown("#### Select Sets to Search")
-    st.markdown("Choose which sets to search for the wanted parts:")
-
-    if "selected_sets_for_search_b" not in st.session_state:
-        st.session_state["selected_sets_for_search_b"] = set()
-
-    for source_name, sets_list in sorted(sets_by_source.items()):
-        fetched_sets = [s for s in sets_list if s.get("inventory_fetched", False)]
-        unfetched_sets = [s for s in sets_list if not s.get("inventory_fetched", False)]
-
-        with st.expander(f"📁 {source_name} ({len(fetched_sets)}/{len(sets_list)} set(s) with inventory)", expanded=True):
-            if fetched_sets:
-                col1, col2 = st.columns([1, 1])
-                with col1:
-                    if st.button("Select All", key=f"b_select_all_{source_name}"):
-                        for set_data in fetched_sets:
-                            set_num = set_data["set_number"]
-                            st.session_state["selected_sets_for_search_b"].add(set_num)
-                            st.session_state[f"b_set_checkbox_{set_num}"] = True
-                        st.rerun()
-                with col2:
-                    if st.button("Deselect All", key=f"b_deselect_all_{source_name}"):
-                        for set_data in fetched_sets:
-                            set_num = set_data["set_number"]
-                            st.session_state["selected_sets_for_search_b"].discard(set_num)
-                            st.session_state[f"b_set_checkbox_{set_num}"] = False
-                        st.rerun()
-
-                for set_data in fetched_sets:
-                    set_number = set_data["set_number"]
-                    set_name = set_data.get("set_name", set_number)
-                    part_count = set_data.get("part_count", 0)
-
-                    checkbox_label = f"{set_number} - {set_name} ({part_count} parts)"
-
-                    def sync_checkbox_b(set_num=set_number):
-                        cb_key = f"b_set_checkbox_{set_num}"
-                        if st.session_state.get(cb_key, False):
-                            st.session_state["selected_sets_for_search_b"].add(set_num)
-                        else:
-                            st.session_state["selected_sets_for_search_b"].discard(set_num)
-
-                    is_selected = set_number in st.session_state["selected_sets_for_search_b"]
-                    st.checkbox(
-                        checkbox_label, value=is_selected,
-                        key=f"b_set_checkbox_{set_number}",
-                        on_change=sync_checkbox_b, args=(set_number,)
-                    )
-
-            if unfetched_sets:
-                st.markdown(f"⚠️ {len(unfetched_sets)} set(s) without inventory — fetch on 'My Collection - Sets' page:")
-                for set_data in unfetched_sets:
-                    set_number = set_data["set_number"]
-                    set_name = set_data.get("set_name", set_number)
-                    st.checkbox(
-                        f"{set_number} - {set_name} (no inventory)",
-                        value=False, disabled=True,
-                        key=f"b_set_checkbox_disabled_{set_number}"
-                    )
-
-    # Search button
-    st.markdown("---")
-    selected_count = len(st.session_state["selected_sets_for_search_b"])
-    if selected_count == 0:
-        st.button("🔍 Search Selected Sets", key="b_search_sets_btn", disabled=True, type="primary")
-    else:
-        if st.button(f"🔍 Search Selected Sets ({selected_count})", key="b_search_sets_btn", type="primary"):
-            st.session_state.pop("rb_images_shown", None)
-            with st.spinner(f"Searching {selected_count} set(s)..."):
-                inventories_cache = st.session_state.get("sets_inventories_cache", {})
-                selected_sets_list = list(st.session_state["selected_sets_for_search_b"])
-                set_results = sets_manager.search_parts(
-                    wanted_parts,
-                    selected_sets=selected_sets_list,
-                    inventories_cache=inventories_cache
-                )
-                if set_results:
-                    st.session_state["set_search_results_b"] = set_results
-                    st.success(f"✅ Found parts in {len(set_results)} part/color combination(s)!")
-                    st.rerun()
-                else:
-                    st.session_state["set_search_results_b"] = {}
-                    st.warning("No matching parts found in selected sets.")
+    selected = select_sets_widget(all_sets, key="selected_sets_for_search_b")
+    if st.button(f"🔍 Search {len(selected)} set(s)", key="b_search_sets_btn", type="primary", disabled=not selected):
+        st.session_state.pop("rb_images_shown", None)
+        with st.spinner(f"Searching {len(selected)} set(s)..."):
+            set_results = sets_manager.search_parts(
+                wanted_parts,
+                selected_sets=list(selected),
+                inventories_cache=st.session_state.get("sets_inventories_cache", {}),
+            )
+        st.session_state["set_search_results_b"] = set_results or {}
+        if not set_results:
+            st.toast("No matching parts found in the selected sets", icon="ℹ️")
+        st.rerun()

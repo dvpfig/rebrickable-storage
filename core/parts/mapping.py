@@ -208,8 +208,8 @@ def load_ba_part_names(mapping_path):
     except Exception as e:
         return {}
 
-@st.cache_data(show_spinner=False)
-def _load_ba_mapping_data(mapping_path_str, custom_mapping_path_str=None):
+@st.cache_data(show_spinner=False, max_entries=8)
+def _load_ba_mapping_data(mapping_path_str, custom_mapping_path_str=None, mapping_mtime=0, custom_mtime=0):
     """
     Load raw mapping data (cached). Returns plain dicts for serialization.
     
@@ -259,10 +259,29 @@ def load_ba_mapping(mapping_path, custom_mapping_path=None):
     Returns:
         EnhancedMapping: Mapping from RB part numbers to BA part numbers
     """
-    # Cache the expensive I/O; construct EnhancedMapping (unhashable) outside cache
-    excel_mapping, custom_mapping = _load_ba_mapping_data(
+    def _mtime(p):
+        try:
+            return Path(p).stat().st_mtime_ns if p else 0
+        except OSError:
+            return 0
+
+    return _build_enhanced_mapping(
         str(mapping_path),
-        str(custom_mapping_path) if custom_mapping_path else None
+        str(custom_mapping_path) if custom_mapping_path else None,
+        _mtime(mapping_path),
+        _mtime(custom_mapping_path),
+    )
+
+
+@st.cache_resource(show_spinner=False, max_entries=4)
+def _build_enhanced_mapping(mapping_path_str, custom_mapping_path_str, mapping_mtime, custom_mtime):
+    """
+    EnhancedMapping built once per (file, modification time) and shared by all
+    sessions (read-only). Editing the custom mapping or syncing a new BA file
+    changes the mtime, so a fresh mapping is built automatically.
+    """
+    excel_mapping, custom_mapping = _load_ba_mapping_data(
+        mapping_path_str, custom_mapping_path_str, mapping_mtime, custom_mtime
     )
     return EnhancedMapping(excel_mapping, custom_mapping)
 

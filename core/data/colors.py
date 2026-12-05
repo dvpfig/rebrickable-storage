@@ -105,7 +105,6 @@ def build_color_lookup(colors_df):
         }
     return lookup
 
-@cache_data(show_spinner=False)
 def render_color_cell(color_id, color_lookup):
     """
     Render an HTML color cell with color swatch and name.

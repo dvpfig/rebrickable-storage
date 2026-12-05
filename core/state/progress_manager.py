@@ -69,7 +69,7 @@ class ProgressManager:
                     "last_updated": data.get("last_updated", ""),
                     "wanted_csv_files": data.get("wanted_csv_files", []),
                 })
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                 logger.warning("Skipping corrupted progress file: %s", file_path.name)
                 continue
 
@@ -96,7 +96,8 @@ class ProgressManager:
     def save_progress(self, name: str, found_counts: dict, set_found_counts: dict,
                       wanted_csv_files: list[str],
                       merged_df_csv: str | None = None,
-                      locations_index: dict | None = None) -> Path:
+                      locations_index: dict | None = None,
+                      wanted_files_content: dict | None = None) -> Path:
         """
         Save progress to a named JSON file using atomic write.
 
@@ -130,6 +131,9 @@ class ProgressManager:
             data["merged_df_csv"] = merged_df_csv
         if locations_index is not None:
             data["locations_index"] = {str(k): [str(p) for p in v] for k, v in locations_index.items()}
+        if wanted_files_content:
+            # Small CSV texts of the wanted lists -> the list can be re-generated later
+            data["wanted_files_content"] = {str(k): str(v) for k, v in wanted_files_content.items()}
 
         tmp_fd = None
         tmp_path = None
@@ -193,7 +197,30 @@ class ProgressManager:
             result["merged_df_csv"] = data["merged_df_csv"]
         if "locations_index" in data:
             result["locations_index"] = data["locations_index"]
+        if "wanted_files_content" in data:
+            result["wanted_files_content"] = data["wanted_files_content"]
         return result
+
+    @staticmethod
+    def restore_merged_df(merged_csv: str):
+        """
+        Rebuild the merged pickup DataFrame saved as CSV with correct types:
+        text columns stay text ("01" stays "01", empty stays ""), numeric
+        and boolean columns are converted back.
+        """
+        import io
+        import pandas as pd
+        df = pd.read_csv(io.StringIO(merged_csv), dtype=str, keep_default_na=False)
+        for col in ("Quantity_wanted", "Quantity_have", "Quantity_similar", "Quantity", "Found"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+        for col in ("Available", "Complete"):
+            if col in df.columns:
+                df[col] = df[col].str.lower().isin(["true", "1"])
+        for col in ("Second_location", "Replacement_parts", "BA_part_name"):
+            if col in df.columns:
+                df[col] = df[col].replace("nan", "")
+        return df
 
     def rename_progress(self, old_filename: str, new_name: str) -> str:
         """

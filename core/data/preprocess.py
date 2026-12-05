@@ -1,238 +1,339 @@
-# core/preprocess.py
+# core/data/preprocess.py
+"""
+Loading, validation and matching of Rebrickable CSV files.
+
+* ``load_wanted_files``      – wanted parts (MOC / set parts list)
+* ``load_collection_files``  – the user's parts collection (with Location)
+* ``merge_wanted_collection`` – pickup list: exact matches by location,
+  similar parts (same BrickArchitect number) and parts only available in
+  other colours.
+"""
+import hashlib
+import io
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
-import hashlib
+
+# Location label used for collection rows without a storage location
+NO_LOCATION = "📍 No location"
+NOT_FOUND = "❌ Not Found"
+
+
+# ---------------------------------------------------------------------------
+# CSV reading helpers
+# ---------------------------------------------------------------------------
+class NamedBytes(io.BytesIO):
+    """
+    In-memory CSV with a display name.
+
+    The name is stored as ``filename`` on purpose: Streamlit's cache hashes
+    IO objects that have a ``name`` attribute as files on disk (name + mtime),
+    which fails for in-memory data. Without ``name`` the content is hashed.
+    """
+
+    def __init__(self, data: bytes, filename: str):
+        super().__init__(data)
+        self.filename = filename
+
+
+def file_label(file) -> str:
+    return getattr(file, "filename", None) or getattr(file, "name", None) or str(file)
+
+
+def _file_bytes(file) -> bytes:
+    if hasattr(file, "getvalue"):
+        return file.getvalue()
+    if hasattr(file, "read"):
+        data = file.read()
+        try:
+            file.seek(0)
+        except Exception:
+            pass
+        return data
+    return Path(file).read_bytes()
+
+
+def read_csv_text(file) -> pd.DataFrame:
+    """
+    Read a CSV robustly: UTF-8 (with/without BOM) or Windows-1252, comma or
+    semicolon separated (European Excel), all cells as text and blanks as "".
+    """
+    data = _file_bytes(file)
+    text = None
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    first_line = text.split("\n", 1)[0] if text else ""
+    sep = ";" if first_line.count(";") > first_line.count(",") else ","
+    return pd.read_csv(io.StringIO(text or ""), sep=sep, dtype=str, keep_default_na=False)
+
 
 def sanitize_and_validate(df, required, label):
     """
     Sanitize column names and validate required columns exist.
-    
-    Args:
-        df: DataFrame to validate
-        required: List of required column names
-        label: Label for error messages
-        
-    Returns:
-        pd.DataFrame: Validated DataFrame with sanitized column names
-        
+
     Raises:
         ValueError: If required columns are missing
     """
     df.columns = df.columns.str.strip().str.title()
     missing = [c for c in required if c not in df.columns]
     if missing:
-        raise ValueError(f"File {label} missing required columns: {', '.join(missing)}")
+        raise ValueError(f"File {Path(str(label)).name} missing required columns: {', '.join(missing)}")
     return df
 
+
+def _normalize_id(series: pd.Series) -> pd.Series:
+    """Strip text ids and turn spreadsheet artefacts like '4.0' back into '4'."""
+    s = series.astype(str).str.strip()
+    return s.str.replace(r"^(\d+)\.0+$", r"\1", regex=True)
+
+
+def _to_int(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series.astype(str).str.strip().str.replace(",", "."), errors="coerce").fillna(0).astype(int)
+
+
+def _is_true(series: pd.Series) -> pd.Series:
+    return series.astype(str).str.strip().str.lower().isin(["true", "1", "yes", "t", "y"])
+
+
+def validate_collection_csv(file):
+    """
+    Check an uploaded parts collection file before it is saved.
+
+    Returns:
+        (ok, error_message, warnings, row_count)
+    """
+    try:
+        df = read_csv_text(file)
+    except Exception as e:  # pragma: no cover - parser messages vary
+        return False, f"Could not read CSV: {e}", [], 0
+    cols = {c.strip().title() for c in df.columns}
+    missing = [c for c in ("Part", "Color", "Quantity") if c not in cols]
+    if missing:
+        return False, f"Missing required column(s): {', '.join(missing)}. Use a Rebrickable parts CSV export.", [], 0
+    warnings = []
+    if "Location" not in cols:
+        warnings.append(
+            "no **Location** column – parts are listed under “📍 No location”. "
+            "Export the list from Rebrickable with locations to get a pickup list by storage box."
+        )
+    if len(df) == 0:
+        return False, "The file contains no parts.", [], 0
+    return True, "", warnings, len(df)
+
+
+# ---------------------------------------------------------------------------
+# Loaders (cached by file contents)
+# ---------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
-def load_wanted_files(files):
+def load_wanted_files(files, exclude_spares: bool = False):
     """
     Load and concatenate wanted parts CSV files.
-    
-    Args:
-        files: List of file objects or paths to wanted parts CSV files
-        
+
+    Duplicate Part+Color lines (several files, or Rebrickable's separate
+    spare rows) are added up into a single line.
+
     Returns:
-        pd.DataFrame: Concatenated DataFrame with columns Part, Color, Quantity_wanted
+        pd.DataFrame with columns Part, Color, Quantity_wanted
     """
     dfs = []
     for file in files:
-        df = pd.read_csv(file)
-        df = sanitize_and_validate(df, ["Part", "Color", "Quantity"], getattr(file, "name", "uploaded_wanted"))
-        df = df[["Part", "Color", "Quantity"]].copy()
-        df = df.rename(columns={"Quantity": "Quantity_wanted"})
-        dfs.append(df)
-    return pd.concat(dfs, ignore_index=True)
+        df = read_csv_text(file)
+        df = sanitize_and_validate(df, ["Part", "Color", "Quantity"], file_label(file))
+        if exclude_spares and "Is Spare" in df.columns:
+            df = df[~_is_true(df["Is Spare"])]
+        out = pd.DataFrame({
+            "Part": df["Part"].astype(str).str.strip(),
+            "Color": _normalize_id(df["Color"]),
+            "Quantity_wanted": _to_int(df["Quantity"]),
+        })
+        dfs.append(out[out["Part"] != ""])
+    if not dfs:
+        return pd.DataFrame(columns=["Part", "Color", "Quantity_wanted"])
+    wanted = pd.concat(dfs, ignore_index=True)
+    wanted = wanted.groupby(["Part", "Color"], as_index=False, sort=False)["Quantity_wanted"].sum()
+    return wanted[wanted["Quantity_wanted"] > 0].reset_index(drop=True)
+
 
 @st.cache_data(show_spinner=False)
 def load_collection_files(files):
     """
     Load and concatenate collection CSV files.
-    
-    Args:
-        files: List of file objects or paths to collection CSV files
-        
+
+    * Location is optional (missing/blank -> NaN, shown as "📍 No location")
+    * "Notes" becomes Second_location
+    * the same Part/Color/Location in several rows or files is added up
+
     Returns:
-        pd.DataFrame: Concatenated DataFrame with columns Part, Color, Quantity, Location
+        pd.DataFrame with columns Part, Color, Quantity, Location, Second_location
     """
     dfs = []
     for file in files:
-        if hasattr(file, "read"):
-            df = pd.read_csv(file)
-            label = getattr(file, "name", "uploaded_collection")
-        else:
-            df = pd.read_csv(file)
-            label = str(file)
-        df = sanitize_and_validate(df, ["Part", "Color", "Quantity", "Location"], label)
-        keep_cols = ["Part", "Color", "Quantity", "Location"]
-        if "Notes" in df.columns:
-            keep_cols.append("Notes")
-        df = df[keep_cols].copy()
-        if "Notes" in df.columns:
-            df = df.rename(columns={"Notes": "Second_location"})
-        else:
-            df["Second_location"] = ""
-        df["Second_location"] = df["Second_location"].fillna("").astype(str).str.strip()
-        dfs.append(df)
-    return pd.concat(dfs, ignore_index=True)
+        label = file_label(file)
+        df = read_csv_text(file)
+        df = sanitize_and_validate(df, ["Part", "Color", "Quantity"], label)
+        location = df["Location"].astype(str).str.strip() if "Location" in df.columns else pd.Series("", index=df.index)
+        notes = df["Notes"].astype(str).str.strip() if "Notes" in df.columns else pd.Series("", index=df.index)
+        out = pd.DataFrame({
+            "Part": df["Part"].astype(str).str.strip(),
+            "Color": _normalize_id(df["Color"]),
+            "Quantity": _to_int(df["Quantity"]),
+            "Location": location,
+            "Second_location": notes,
+        })
+        dfs.append(out[out["Part"] != ""])
+    if not dfs:
+        return pd.DataFrame(columns=["Part", "Color", "Quantity", "Location", "Second_location"])
+    collection = pd.concat(dfs, ignore_index=True)
+    collection = (
+        collection.groupby(["Part", "Color", "Location"], as_index=False, sort=False)
+        .agg(Quantity=("Quantity", "sum"), Second_location=("Second_location", "first"))
+    )
+    collection = collection[["Part", "Color", "Quantity", "Location", "Second_location"]]
+    collection["Location"] = collection["Location"].replace("", pd.NA)
+    return collection
 
 
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
 def merge_wanted_collection(wanted, collection, rb_to_similar_mapping=None):
     """
-    Merge wanted and collection dataframes, identifying exact matches and similar parts.
+    Merge wanted and collection dataframes.
 
-    Args:
-        wanted: DataFrame with wanted parts
-        collection: DataFrame with collection parts
-        rb_to_similar_mapping: Optional dict mapping RB parts to similar RB parts
+    For every wanted Part+Color the result contains
+      * one row per location holding the exact part/colour
+        (Quantity_have; similar parts in the same location are reported in
+        Replacement_parts / Quantity_similar),
+      * one row per location holding only *similar* parts (same BA number),
+      * otherwise one row per location holding the part in other colours
+        (Available=False) or a single "❌ Not Found" row.
 
-    Returns:
-        DataFrame with merged data including replacement part suggestions
+    (Part, Color, Location) is unique in the result.
     """
-    # Normalize part numbers and colors to strings for consistent matching
     wanted = wanted.copy()
-    collection = collection.copy()
     wanted["Part"] = wanted["Part"].astype(str).str.strip()
-    wanted["Color"] = wanted["Color"].astype(str).str.strip()
-    collection["Part"] = collection["Part"].astype(str).str.strip()
-    collection["Color"] = collection["Color"].astype(str).str.strip()
-    
-    # First merge: exact Part+Color match
+    wanted["Color"] = _normalize_id(wanted["Color"])
+    wanted = wanted.groupby(["Part", "Color"], as_index=False, sort=False)["Quantity_wanted"].sum()
+
+    coll = collection.copy()
+    coll["Part"] = coll["Part"].astype(str).str.strip()
+    coll["Color"] = _normalize_id(coll["Color"])
+    coll["Location"] = coll["Location"].fillna(NO_LOCATION).astype(str).str.strip().replace("", NO_LOCATION)
+    if "Second_location" not in coll.columns:
+        coll["Second_location"] = ""
+    coll["Second_location"] = coll["Second_location"].fillna("").astype(str).str.strip()
+    coll["Quantity"] = pd.to_numeric(coll["Quantity"], errors="coerce").fillna(0).astype(int)
+    coll = (
+        coll.groupby(["Part", "Color", "Location"], as_index=False, sort=False)
+        .agg(Quantity=("Quantity", "sum"), Second_location=("Second_location", "first"))
+    )
+
+    # Lookups built once: (part, color) -> {location: qty}, part -> [locations]
+    by_part_color = {}
+    for part, color, loc, qty in zip(coll["Part"], coll["Color"], coll["Location"], coll["Quantity"]):
+        if qty > 0:
+            locs = by_part_color.setdefault((part, color), {})
+            locs[loc] = locs.get(loc, 0) + int(qty)
+    part_to_locations = coll.groupby("Part")["Location"].apply(lambda s: sorted(set(s))).to_dict()
+
     merged = pd.merge(
         wanted,
-        collection[["Part", "Color", "Location", "Quantity", "Second_location"]],
+        coll[["Part", "Color", "Location", "Quantity", "Second_location"]],
         on=["Part", "Color"],
         how="left",
-        suffixes=("_wanted", "_have")
     )
-    
-    # Ensure Location column exists (in case collection is empty or no matches)
-    if "Location" not in merged.columns:
-        merged["Location"] = None
-    if "Second_location" not in merged.columns:
-        merged["Second_location"] = ""
-    merged["Second_location"] = merged["Second_location"].fillna("").astype(str).str.strip()
-    
+    merged["Second_location"] = merged["Second_location"].fillna("").astype(str)
     merged["Available"] = merged["Location"].notna()
-    merged["Quantity_have"] = merged.get("Quantity", 0).fillna(0).astype(int)
-    merged["Replacement_parts"] = ""  # Initialize replacement parts column
-    merged["Quantity_similar"] = 0  # Initialize similar parts quantity column
+    merged["Quantity_have"] = merged["Quantity"].fillna(0).astype(int)
+    merged["Replacement_parts"] = ""
+    merged["Quantity_similar"] = 0
 
-    # Create a mapping of Part -> set of Locations where the part exists (any color)
-    part_to_locations = collection.groupby("Part")["Location"].apply(set).to_dict()
+    found = merged[merged["Location"].notna()].copy()
+    exact_index = {}
+    for idx, part, color, loc, qty in zip(found.index, found["Part"], found["Color"], found["Location"], found["Quantity_have"]):
+        if qty > 0:
+            exact_index.setdefault((part, color), {})[loc] = idx
 
-    # For similar parts matching, create a mapping of (Part, Color, Location) -> Quantity
-    collection_inventory = {}
-    for _, row in collection.iterrows():
-        key = (str(row["Part"]), str(row["Color"]), str(row["Location"]))
-        collection_inventory[key] = int(row["Quantity"])
-
-    # Process ALL wanted parts to check for similar parts (not just unfound ones)
-    additional_rows = []
-    
-    # Group merged by (Part, Color) to handle multiple locations
-    for (wanted_part, wanted_color), group in merged.groupby(["Part", "Color"], dropna=False):
-        wanted_part = str(wanted_part)
-        wanted_color = str(wanted_color)
-        
-        # Check if similar parts exist in collection
-        similar_parts_found = {}  # {location: [list of similar part numbers]}
-
-        if rb_to_similar_mapping and wanted_part in rb_to_similar_mapping:
-            similar_parts = rb_to_similar_mapping[wanted_part]
-
-            # Check each similar part in the collection
+    extra_rows = []
+    similar_locations = {}
+    if rb_to_similar_mapping:
+        for part, color, qty_wanted in zip(wanted["Part"], wanted["Color"], wanted["Quantity_wanted"]):
+            similar_parts = rb_to_similar_mapping.get(part)
+            if not similar_parts:
+                continue
+            per_loc = {}
             for similar_part in similar_parts:
-                for (part, color, location), qty in collection_inventory.items():
-                    if part == similar_part and color == wanted_color and qty > 0:
-                        if location not in similar_parts_found:
-                            similar_parts_found[location] = []
-                        similar_parts_found[location].append(similar_part)
-
-        # If similar parts found, add quantity info to existing rows or create new rows
-        if similar_parts_found:
-            # Get all locations where exact match was found (non-null Location with Quantity_have > 0)
-            exact_match_locations = {}
-            for idx, row in group.iterrows():
-                if pd.notna(row["Location"]) and row["Quantity_have"] > 0:
-                    loc = str(row["Location"])
-                    exact_match_locations[loc] = idx
-            
-            for location, similar_list in similar_parts_found.items():
-                # Calculate total quantity of similar parts in this location
-                total_similar_qty = 0
-                for similar_part in similar_list:
-                    key = (similar_part, wanted_color, location)
-                    total_similar_qty += collection_inventory.get(key, 0)
-                
-                # If this location already has an exact match, update that specific row by index
-                if location in exact_match_locations:
-                    idx = exact_match_locations[location]
-                    merged.at[idx, "Replacement_parts"] = ", ".join(sorted(set(similar_list)))
-                    merged.at[idx, "Quantity_similar"] = total_similar_qty
+                if similar_part == part:
+                    continue
+                for loc, qty in by_part_color.get((similar_part, color), {}).items():
+                    entry = per_loc.setdefault(loc, [[], 0])
+                    entry[0].append(similar_part)
+                    entry[1] += qty
+            if not per_loc:
+                continue
+            similar_locations[(part, color)] = set(per_loc)
+            for loc, (sim_list, sim_qty) in per_loc.items():
+                replacement = ", ".join(sorted(set(sim_list)))
+                idx = exact_index.get((part, color), {}).get(loc)
+                if idx is not None:
+                    found.at[idx, "Replacement_parts"] = replacement
+                    found.at[idx, "Quantity_similar"] = sim_qty
                 else:
-                    # Create a new row for this location with similar parts
-                    # Use the first row from the group as template
-                    new_row = group.iloc[0].copy()
-                    new_row["Location"] = location
-                    new_row["Available"] = True  # Similar part available
-                    new_row["Quantity_have"] = 0  # No exact match
-                    new_row["Quantity_similar"] = total_similar_qty
-                    new_row["Replacement_parts"] = ", ".join(sorted(set(similar_list)))
-                    new_row["Second_location"] = ""
-                    additional_rows.append(new_row)
+                    extra_rows.append({
+                        "Part": part, "Color": color, "Quantity_wanted": qty_wanted,
+                        "Location": loc, "Quantity": 0, "Second_location": "",
+                        "Available": True, "Quantity_have": 0,
+                        "Replacement_parts": replacement, "Quantity_similar": sim_qty,
+                    })
 
-    # Handle parts not found at all
-    not_found_rows = []
-    for _, row in merged[merged["Location"].isna()].iterrows():
-        wanted_part = str(row["Part"])
-        wanted_color = str(row["Color"])
-        
-        # Check if part exists in collection in different color(s)
-        if wanted_part in part_to_locations:
-            # Part exists in collection in different color(s)
-            for location in part_to_locations[wanted_part]:
-                new_row = row.copy()
-                new_row["Location"] = location
-                new_row["Available"] = False  # Not in exact color
-                new_row["Quantity_have"] = 0
-                new_row["Quantity_similar"] = 0
-                new_row["Replacement_parts"] = ""
-                new_row["Second_location"] = ""
-                not_found_rows.append(new_row)
-        else:
-            # Part doesn't exist in collection in any form
-            new_row = row.copy()
-            new_row["Location"] = "❌ Not Found"
-            new_row["Available"] = False
-            new_row["Quantity_have"] = 0
-            new_row["Quantity_similar"] = 0
-            new_row["Replacement_parts"] = ""
-            new_row["Second_location"] = ""
-            not_found_rows.append(new_row)
+    # Wanted parts without any exact match
+    missing = merged[merged["Location"].isna()]
+    for part, color, qty_wanted in zip(missing["Part"], missing["Color"], missing["Quantity_wanted"]):
+        taken = similar_locations.get((part, color), set())
+        other_color_locs = [loc for loc in part_to_locations.get(part, []) if loc not in taken]
+        if other_color_locs:
+            for loc in other_color_locs:
+                extra_rows.append({
+                    "Part": part, "Color": color, "Quantity_wanted": qty_wanted,
+                    "Location": loc, "Quantity": 0, "Second_location": "",
+                    "Available": False, "Quantity_have": 0,
+                    "Replacement_parts": "", "Quantity_similar": 0,
+                })
+        elif not taken:
+            extra_rows.append({
+                "Part": part, "Color": color, "Quantity_wanted": qty_wanted,
+                "Location": NOT_FOUND, "Quantity": 0, "Second_location": "",
+                "Available": False, "Quantity_have": 0,
+                "Replacement_parts": "", "Quantity_similar": 0,
+            })
 
-    # Combine all rows: found (exact match with similar info), additional similar parts, and not found
-    found_rows = merged[merged["Location"].notna()].copy()
-    all_rows = [found_rows]
-
-    if additional_rows:
-        all_rows.append(pd.DataFrame(additional_rows))
-    if not_found_rows:
-        all_rows.append(pd.DataFrame(not_found_rows))
-
-    merged = pd.concat(all_rows, ignore_index=True)
-    merged = merged.sort_values(by=["Location", "Part"])
-    return merged
+    frames = [found]
+    if extra_rows:
+        frames.append(pd.DataFrame(extra_rows))
+    result = pd.concat(frames, ignore_index=True)
+    result["Quantity_have"] = result["Quantity_have"].astype(int)
+    result["Quantity"] = pd.to_numeric(result["Quantity"], errors="coerce").fillna(0).astype(int)
+    result["Quantity_similar"] = result["Quantity_similar"].astype(int)
+    result["Quantity_wanted"] = result["Quantity_wanted"].astype(int)
+    result["Location"] = result["Location"].astype(str)
+    result = result.sort_values(by=["Location", "Part"], kind="stable").reset_index(drop=True)
+    return result
 
 
-
+# ---------------------------------------------------------------------------
+# Part number lists of the collection (labels / images download filters)
+# ---------------------------------------------------------------------------
 def _collection_dir_fingerprint(collection_dir):
     """
-    Compute a fingerprint of CSV files in a directory based on names and modification times.
-    Used as a cache key to detect when collection files change.
+    Fingerprint of the CSV files in a directory (names, sizes, mtimes),
+    used as cache key to detect when collection files change.
     """
-    from pathlib import Path
     collection_dir = Path(collection_dir)
     csv_files = sorted(collection_dir.glob("*.csv"))
     if not csv_files:
@@ -244,73 +345,39 @@ def _collection_dir_fingerprint(collection_dir):
     return hashlib.md5("|".join(parts).encode()).hexdigest()
 
 
-@st.cache_data(show_spinner=False)
-def _get_collection_parts_tuple_cached(_dir_str, _fingerprint):
-    """Cached inner function for get_collection_parts_tuple."""
-    from pathlib import Path
-    from io import BytesIO
-    collection_dir = Path(_dir_str)
-    collection_files = sorted(collection_dir.glob("*.csv"))
-    if not collection_files:
-        return None
-    collection_file_handles = []
-    for f in collection_files:
-        data = f.read_bytes()
-        buf = BytesIO(data)
-        buf.name = str(f)
-        collection_file_handles.append(buf)
-    collection_df = load_collection_files(collection_file_handles)
-    return tuple(collection_df["Part"].astype(str).unique())
+@st.cache_data(show_spinner=False, max_entries=64)
+def _get_collection_parts_cached(dir_str, fingerprint):
+    """
+    Unique part numbers of all CSVs in ``dir_str``.
+
+    Both arguments are part of the cache key (parameters starting with "_"
+    are NOT hashed by Streamlit, which previously made every user share the
+    first result).
+    """
+    parts = set()
+    for f in sorted(Path(dir_str).glob("*.csv")):
+        try:
+            df = read_csv_text(f)
+        except Exception:
+            continue
+        cols = {c.strip().title(): c for c in df.columns}
+        if "Part" in cols:
+            parts.update(p for p in df[cols["Part"]].astype(str).str.strip() if p)
+    return tuple(sorted(parts))
 
 
 def get_collection_parts_tuple(collection_dir):
     """
-    Load collection files from a directory and return unique part numbers as a tuple.
-    Results are cached based on directory content fingerprint.
-    
-    Args:
-        collection_dir: Path object pointing to directory containing collection CSV files
-    
-    Returns:
-        tuple: Tuple of unique RB part numbers (as strings), or None if no files found
+    Unique RB part numbers in the user's collection files (tuple), or None
+    when there are no files.
     """
     fingerprint = _collection_dir_fingerprint(collection_dir)
     if not fingerprint:
         return None
-    return _get_collection_parts_tuple_cached(str(collection_dir), fingerprint)
-
-
-@st.cache_data(show_spinner=False)
-def _get_collection_parts_set_cached(_dir_str, _fingerprint):
-    """Cached inner function for get_collection_parts_set."""
-    from pathlib import Path
-    from io import BytesIO
-    collection_dir = Path(_dir_str)
-    collection_files = sorted(collection_dir.glob("*.csv"))
-    if not collection_files:
-        return None
-    collection_file_handles = []
-    for f in collection_files:
-        data = f.read_bytes()
-        buf = BytesIO(data)
-        buf.name = str(f)
-        collection_file_handles.append(buf)
-    collection_df = load_collection_files(collection_file_handles)
-    return set(collection_df["Part"].astype(str).unique())
+    return _get_collection_parts_cached(str(collection_dir), fingerprint)
 
 
 def get_collection_parts_set(collection_dir):
-    """
-    Load collection files from a directory and return unique part numbers as a set.
-    Results are cached based on directory content fingerprint.
-    
-    Args:
-        collection_dir: Path object pointing to directory containing collection CSV files
-    
-    Returns:
-        set: Set of unique RB part numbers (as strings), or None if no files found
-    """
-    fingerprint = _collection_dir_fingerprint(collection_dir)
-    if not fingerprint:
-        return None
-    return _get_collection_parts_set_cached(str(collection_dir), fingerprint)
+    """Same as get_collection_parts_tuple but as a set (or None)."""
+    parts = get_collection_parts_tuple(collection_dir)
+    return set(parts) if parts is not None else None
