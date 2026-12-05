@@ -26,6 +26,7 @@ Highlights
 * Works with real-world CSVs: UTF-8/Windows encodings, `;` separators from Excel,
   `4.0`-style ids, missing *Location* column, duplicates added up.
 * Multi-user: per-user data, shared caches (images, labels, inventories, mapping).
+* Light, dark or system theme (⋮ menu, top right) – one choice for all pages.
 * Security: bcrypt passwords, login lockout, inactivity timeout, signed cookies,
   audit log, admin-only changes to shared resources, file validation.
 * Gentle with Rebrickable: ≤ 1 request/s per API key and an immediate stop on HTTP 429.

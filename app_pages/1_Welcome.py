@@ -8,10 +8,6 @@ from core.infrastructure.paths import init_paths
 st.title("🧩 Rebrickable Storage")
 st.caption("Storage labels & parts finder for your LEGO® collection")
 
-with st.sidebar:
-    st.markdown("---")
-    st.caption("💡 Change the theme (light/dark) in the ⋮ menu at the top-right corner.")
-
 auth_status = st.session_state.get("authentication_status", None)
 username = st.session_state.get("username", None)
 

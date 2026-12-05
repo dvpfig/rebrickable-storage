@@ -216,8 +216,16 @@ collection CSVs ─► load_collection_files            → Part, Color, Quantit
 * `persist_state="session"` on selection widgets keeps choices across page switches;
   uploaders are reset with a nonce key after processing.
 * Downloads use `on_click="ignore"` (no rerun) and callables for data built on demand.
+* Multiselects with many chips use `wrap=True` (Streamlit 1.68 keeps chips in one
+  horizontally scrolling row when a multiselect sits directly in a column).
 * `.streamlit/config.toml`: upload limit, no usage stats, error details hidden,
-  minimal toolbar, sidebar navigation hidden (top navigation is used).
+  `toolbarMode = "viewer"` (⋮ menu with the theme switch, no developer options), sidebar
+  navigation hidden (top navigation is used), `[theme.light]` / `[theme.dark]` variants.
+* **Theme:** users pick System / Light / Dark in the ⋮ menu. Streamlit stores the choice
+  under a localStorage key containing the URL path of the first loaded page, which made the
+  theme differ per page after a reload. `ui/theme.py::install_theme_sync()` (a static script
+  via `st.html(unsafe_allow_javascript=True)`, rendered in the sidebar on every run) mirrors
+  each change to the keys of all pages (`PAGE_SLUGS` in `app.py`).
 
 ---
 

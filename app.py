@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 # ---------------------------------------------------------------------
 # --- Local Libraries
 # ---------------------------------------------------------------------
-from ui.theme import apply_custom_styles
+from ui.theme import apply_custom_styles, install_theme_sync
 from ui.feedback import show_flashes, flash
 from core.infrastructure.session import ensure_session_state_keys, bind_session_to_user
 from core.infrastructure.paths import init_paths
@@ -31,13 +31,20 @@ st.set_page_config(
 # renders a cookie component and sleeps during login(), and a rerun triggered
 # by that component before the page is resolved sent every deep link / page
 # refresh (e.g. /Find_Wanted_Parts) back to the Welcome page.
-PAGES = [
-    st.Page("app_pages/1_Welcome.py", title="Welcome", icon="🧩", url_path="Welcome", default=True),
-    st.Page("app_pages/2_Help_How_To.py", title="Help", icon="📖", url_path="Help_How_To"),
-    st.Page("app_pages/3_My_Collection_Parts.py", title="My Parts", icon="🏷️", url_path="My_Collection_Parts"),
-    st.Page("app_pages/4_My_Collection_Sets.py", title="My Sets", icon="📦", url_path="My_Collection_Sets"),
-    st.Page("app_pages/5_Find_Wanted_Parts.py", title="Find Wanted Parts", icon="🔍", url_path="Find_Wanted_Parts"),
+# (file, title, icon, url path); the first page is the default, served at "/"
+PAGE_DEFS = [
+    ("app_pages/1_Welcome.py", "Welcome", "🧩", "Welcome"),
+    ("app_pages/2_Help_How_To.py", "Help", "📖", "Help_How_To"),
+    ("app_pages/3_My_Collection_Parts.py", "My Parts", "🏷️", "My_Collection_Parts"),
+    ("app_pages/4_My_Collection_Sets.py", "My Sets", "📦", "My_Collection_Sets"),
+    ("app_pages/5_Find_Wanted_Parts.py", "Find Wanted Parts", "🔍", "Find_Wanted_Parts"),
 ]
+PAGES = [
+    st.Page(file, title=title, icon=icon, url_path=url, default=(i == 0))
+    for i, (file, title, icon, url) in enumerate(PAGE_DEFS)
+]
+# URL path segments of the pages as the browser sees them ("" = default page)
+PAGE_SLUGS = [""] + [url for _, _, _, url in PAGE_DEFS[1:]]
 pg = st.navigation(PAGES, position="top")
 
 # Apply custom styles (works with both light and dark Streamlit themes)
@@ -102,6 +109,11 @@ if auth_status is True:
 else:
     with st.sidebar:
         st.info("🔐 Log in on the **Welcome** page to access all features.")
+
+with st.sidebar:
+    st.markdown("---")
+    st.caption("🎨 **Theme:** ⋮ menu (top right) → *System*, *Light* or *Dark* – applies to all pages.")
+    install_theme_sync(PAGE_SLUGS)
 
 pg.run()
 

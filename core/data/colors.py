@@ -130,6 +130,6 @@ def render_color_cell(color_id, color_lookup):
     return (
         f"<div style='display:flex;align-items:center;gap:8px;'>"
         f"<div style='width:24px;height:24px;border-radius:4px;border:1px solid #999; background-color:#{rgb};'></div>"
-        f"<div><b>{name}</b><br><span style='font-size:0.8em;color:#666'>{label}</span></div>"
+        f"<div><b>{name}</b><br><span style='font-size:0.8em;opacity:0.7'>{label}</span></div>"
         f"</div>"
     )

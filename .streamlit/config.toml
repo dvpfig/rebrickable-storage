@@ -10,8 +10,17 @@ gatherUsageStats = false
 showErrorDetails = "none"
 # Page navigation is rendered by st.navigation(position="top") in app.py
 showSidebarNavigation = false
-# Hide developer options (Deploy / Rerun) from users
-toolbarMode = "minimal"
+# "viewer": keeps the ⋮ menu (Settings → Theme: Light / Dark / Use system setting)
+# but hides the developer options (Deploy, Rerun, Clear cache)
+toolbarMode = "viewer"
 
+# Light and dark variants share the app colours; users pick one (or follow the
+# system setting) in ⋮ → Settings, the choice is remembered by the browser.
 [theme]
 primaryColor = "#4A90E2"
+
+[theme.light]
+primaryColor = "#4A90E2"
+
+[theme.dark]
+primaryColor = "#5B9FEE"

@@ -61,3 +61,59 @@ def apply_custom_styles():
 
     </style>
     """, unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Light / Dark / System theme – one choice for the whole app
+# ---------------------------------------------------------------------------
+# Streamlit's theme switch (⋮ menu → System / Light / Dark) is stored in the
+# browser under a localStorage key that contains the URL path of the page the
+# browser loaded first ("stActiveTheme-/Find_Wanted_Parts-v2"). With several
+# pages this makes the theme look "per page" after a reload or a direct link.
+# This script copies every theme change to the keys of all app pages, and on
+# load aligns them with the theme currently shown. Static code, no user input.
+_THEME_SYNC_JS = """
+<script>
+(function () {
+  if (window.__rbsThemeSync) return;
+  window.__rbsThemeSync = true;
+  var SLUGS = %(slugs)s;
+  var RE = /^stActiveTheme-(.*)-v(\\d+)$/;
+  var store = window.localStorage;
+  var setItem = Storage.prototype.setItem;
+  var removeItem = Storage.prototype.removeItem;
+
+  function siblingKeys(path, ver) {
+    var last = path.split("/").pop();
+    var base = (last && SLUGS.indexOf(last) >= 0) ? path.slice(0, path.length - last.length) : path;
+    if (base.slice(-1) !== "/") base += "/";
+    var keys = SLUGS.map(function (s) { return "stActiveTheme-" + base + s + "-v" + ver; });
+    if (base.length > 1) keys.push("stActiveTheme-" + base.slice(0, -1) + "-v" + ver);
+    return keys;
+  }
+
+  Storage.prototype.setItem = function (key, value) {
+    setItem.call(this, key, value);
+    var m = this === store && RE.exec(key);
+    if (m) siblingKeys(m[1], m[2]).forEach(function (k) { if (k !== key) setItem.call(store, k, value); });
+  };
+  Storage.prototype.removeItem = function (key) {
+    removeItem.call(this, key);
+    var m = this === store && RE.exec(key);
+    if (m) siblingKeys(m[1], m[2]).forEach(function (k) { if (k !== key) removeItem.call(store, k); });
+  };
+
+  // Align all pages with the theme of the page that is shown now
+  for (var i = 0; i < store.length; i++) {
+    var k = store.key(i), m = RE.exec(k || "");
+    if (m && m[1] === window.location.pathname) { store.setItem(k, store.getItem(k)); break; }
+  }
+})();
+</script>
+"""
+
+
+def install_theme_sync(page_slugs) -> None:
+    """Make the Light / Dark / System choice apply to every page (see above)."""
+    import json
+    st.html(_THEME_SYNC_JS % {"slugs": json.dumps(list(page_slugs))}, unsafe_allow_javascript=True)

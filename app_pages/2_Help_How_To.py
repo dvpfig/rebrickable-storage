@@ -43,6 +43,7 @@ TOC = {
         ("progress", "💾 Save and load progress"),
     ],
     "Other": [
+        ("theme", "🎨 Light / dark theme"),
         ("accounts", "👤 Accounts, sessions and admins"),
         ("tips", "💡 Tips and troubleshooting"),
     ],
@@ -241,7 +242,8 @@ Tick **Ignore spare parts** to skip the *Is Spare* lines of set exports.
 
 section("collection-select", "2️⃣ Your parts collection")
 st.markdown("""
-All your saved parts lists are selected by default – remove the ones you don't want to search.
+All your saved parts lists are selected by default – remove the ones you don't want to search
+(the box grows and scrolls, so every selected list stays visible).
 **➕ Use an extra parts list just for this search** adds a file for this session only (not saved).
 """)
 
@@ -324,6 +326,12 @@ st.markdown("---")
 # =====================================================================
 # Other
 # =====================================================================
+section("theme", "🎨 Light / dark theme")
+st.markdown("""
+Open the **⋮ menu** in the top-right corner and choose **System** (follows your device), **Light** or
+**Dark**. The choice applies to all pages and is remembered by your browser.
+""")
+
 section("accounts", "👤 Accounts, sessions and admins")
 st.markdown("""
 * Each user has their own parts lists, sets, API key and saved progress. Images, labels, the mapping file

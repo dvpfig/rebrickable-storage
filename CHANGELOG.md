@@ -25,6 +25,8 @@ Usability, speed and robustness release, based on a full review of the app on St
   mapping rules).
 * **New Help page** and documentation (README, docs/ARCHITECTURE.md, docker/README.md).
 * Version shown in the footer.
+* **Light / Dark / System theme** in the ⋮ menu (top right), applied to all pages and
+  remembered by the browser; light and dark variants with the app colours.
 
 ### Rebrickable API
 * At most **1 request per second per API key**, shared by all sessions.
@@ -57,13 +59,18 @@ Usability, speed and robustness release, based on a full review of the app on St
 * Corrupt sets metadata was silently overwritten (now kept as `.corrupt-<timestamp>`).
 * Double page titles, stray characters and duplicated texts on Welcome.
 * Upload limit shown as 5 MB while the app accepted 1 MB.
+* Parts lists selection on Find Wanted Parts showed only one scrolling row of chips; it now
+  wraps and scrolls vertically like on My Parts (also the sets picker).
+* Theme choice was stored per page by Streamlit (different theme after reloading another page).
+* "Solid/Transparent" colour labels were hard to read in dark mode.
 
 ### Security
 * Random per-installation cookie key replaces the hard-coded default (users log in once more).
 * `CREATE_DEMO_USER` to disable the public demo account; demo hint shown only if it exists.
 * Unsafe `eval`-based session loading removed; uploaded file names sanitised; set numbers
   validated before use in paths; API key files chmod 600.
-* `client.showErrorDetails = "none"`, usage statistics off, minimal toolbar.
+* `client.showErrorDetails = "none"`, usage statistics off, developer options hidden
+  from the toolbar (`toolbarMode = "viewer"`).
 
 ### Performance
 * Matching rewritten with dictionary lookups (≈3× faster on large collections).
