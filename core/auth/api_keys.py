@@ -37,6 +37,8 @@ def save_api_key(user_data_dir: Path, api_key: str) -> None:
     # Write the API key to the file
     try:
         api_key_file.write_text(api_key.strip(), encoding="utf-8")
+        from core.auth.security import set_secure_file_permissions
+        set_secure_file_permissions(api_key_file)
     except Exception as e:
         raise IOError(f"Failed to save API key: {e}")
 

@@ -1,4 +1,4 @@
-# ui/about_info.py
+# ui/shared_content.py
 import streamlit as st
 
 
@@ -19,11 +19,9 @@ def render_about_info_content():
     - 🏷️ Label Generation
     - 🔍 Parts Finding
     - 📦 Set Collection Management
-    - f Rebrickable Parts & Sets Integration
+    - 🔗 Rebrickable Parts & Sets Integration
     - 🖼️ Visual Integration (Brickarchitect)
     - 💾 Progress Tracking
-
-    Powered by [BrickArchitect Lego Parts Guide](https://brickarchitect.com/parts/) & [Rebrickable Lego Collection Lists](https://rebrickable.com/) • Made with ❤️ and Streamlit
     """)
     
     # Open source information
@@ -158,5 +156,14 @@ def render_new_user_content():
     st.markdown("""
     **New users:** Register an account to get started with your own collection.
     
-    **Demo available:** Try the app with demo credentials: username: `demo` & password: `demo123`
     """)
+    # Only advertise the demo account when it really exists in the auth config
+    auth_manager = st.session_state.get("auth_manager")
+    usernames = {}
+    if auth_manager is not None:
+        usernames = (auth_manager.config.get("credentials") or {}).get("usernames") or {}
+    if "demo" in usernames:
+        st.markdown(
+            "**Demo available:** Try the app with demo credentials: username: `demo` & password: `demo123` "
+            "(shared account - please don't store personal data)."
+        )

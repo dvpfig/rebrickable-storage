@@ -1,6 +1,56 @@
-# ui/layout.py
+# core/infrastructure/session.py
+import os
 import streamlit as st
 from hashlib import md5
+
+# Session keys that survive a change of logged-in user (auth + infrastructure)
+_PRESERVED_KEYS = {
+    "auth_manager", "_paths_instance", "_session_owner", "_flash_messages",
+    # streamlit-authenticator state and its cookie component
+    "logout", "authentication_status", "name", "username", "email", "roles", "init",
+    "last_activity", "_login_recorded_for",
+}
+
+
+def bind_session_to_user(username) -> None:
+    """
+    Make sure session data never leaks between accounts.
+
+    When the logged-in user changes (logout, timeout, another user logging in
+    on the same browser tab) every data key of the previous user is removed
+    from the session: collection, merged pickup lists, found counters, set
+    inventories, progress state, widget values ...
+    """
+    owner = st.session_state.get("_session_owner")
+    if owner == username:
+        return
+    if owner is not None:
+        for key in list(st.session_state.keys()):
+            if key in _PRESERVED_KEYS or str(key).startswith("FormSubmitter"):
+                continue
+            try:
+                del st.session_state[key]
+            except KeyError:
+                pass
+    st.session_state["_session_owner"] = username
+
+
+def is_admin(username) -> bool:
+    """
+    Whether ``username`` may change resources shared by all users
+    (BrickArchitect mapping database, custom mapping rules, colors database).
+
+    Set ``ADMIN_USERS`` to a comma separated list of usernames to restrict
+    these actions. When it is not set every registered user except the
+    public ``demo`` account is allowed (previous behaviour).
+    """
+    if not username:
+        return False
+    admins = os.getenv("ADMIN_USERS", "").strip()
+    if admins:
+        return username.lower() in {a.strip().lower() for a in admins.split(",") if a.strip()}
+    return username.lower() != "demo"
+
 
 def ensure_session_state_keys():
     # ---------------------------------------------------------------------

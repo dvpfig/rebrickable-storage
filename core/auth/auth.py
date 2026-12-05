@@ -1,18 +1,69 @@
-# core/auth.py
+# core/auth/auth.py
 """
-Authentication module for multi-user support with enhanced security
+Authentication module for multi-user support with enhanced security.
+
+The user database (``auth_config.yaml``) is loaded once per server process
+and shared by all browser sessions (``st.cache_resource``).  Every write goes
+through a lock and an atomic file replace, so concurrent sessions can no
+longer overwrite each other's registrations or lockout counters with stale
+copies.
 """
 import streamlit as st
 import yaml
 from yaml.loader import SafeLoader
 import streamlit_authenticator as stauth
+from streamlit_authenticator.utilities import LoginError
 from pathlib import Path
 import bcrypt
-import json
 import os
-from datetime import datetime
+import secrets
+import tempfile
+import threading
+from datetime import datetime, timedelta
 from typing import Optional
 from core.auth.security import AuditLogger, SessionTimeoutManager, set_secure_file_permissions
+
+# Former hard-coded development default - treated as "no key configured"
+_INSECURE_DEFAULT_COOKIE_KEY = "rebrickable_storage_secret_key_12345"
+
+MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
+LOCKOUT_MINUTES = int(os.getenv("LOGIN_LOCKOUT_MINUTES", "15"))
+
+
+class _SharedAuthConfig:
+    """Process-wide holder of the parsed auth config plus a write lock."""
+
+    def __init__(self, config_path: Path):
+        self.path = config_path
+        self.lock = threading.RLock()
+        with open(config_path, "r", encoding="utf-8") as f:
+            self.config = yaml.load(f, Loader=SafeLoader) or {}
+        self.config.setdefault("credentials", {}).setdefault("usernames", {})
+        if self.config["credentials"]["usernames"] is None:
+            self.config["credentials"]["usernames"] = {}
+        self.config.setdefault("cookie", {})
+
+    def save(self) -> None:
+        with self.lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".auth_config.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    yaml.dump(self.config, f)
+                set_secure_file_permissions(Path(tmp))
+                os.replace(tmp, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+
+
+@st.cache_resource(show_spinner=False)
+def _get_shared_config(config_path_str: str) -> _SharedAuthConfig:
+    return _SharedAuthConfig(Path(config_path_str))
+
 
 class AuthManager:
     # Bcrypt rounds for password hashing (higher = more secure but slower)
@@ -38,28 +89,41 @@ class AuthManager:
         # Set secure file permissions on config
         set_secure_file_permissions(self.config_path)
         
-        # Load config with environment variable overrides
-        with open(self.config_path, 'r') as file:
-            self.config = yaml.load(file, Loader=SafeLoader)
-        
-        # Override cookie settings from environment variables
+        # Shared (process-wide) config with environment variable overrides
+        self._shared = _get_shared_config(str(self.config_path))
+        self.config = self._shared.config
+
         cookie_key = os.getenv('COOKIE_SECRET_KEY')
         if not cookie_key:
             # In production, this should fail. For development, use config value
             if os.getenv('APP_ENV') == 'production':
                 raise ValueError("COOKIE_SECRET_KEY environment variable is required in production")
-            cookie_key = self.config['cookie']['key']
+            cookie_key = self._ensure_config_cookie_key()
         
-        cookie_name = os.getenv('COOKIE_NAME', self.config['cookie']['name'])
-        cookie_expiry = int(os.getenv('COOKIE_EXPIRY_DAYS', str(self.config['cookie']['expiry_days'])))
+        cookie_name = os.getenv('COOKIE_NAME', self.config['cookie'].get('name', 'rebrickable_storage_cookie'))
+        cookie_expiry = int(os.getenv('COOKIE_EXPIRY_DAYS', str(self.config['cookie'].get('expiry_days', 30))))
         
-        # Create authenticator ONCE with environment-based config
+        # One authenticator per browser session, sharing the credentials dict
         self.authenticator = stauth.Authenticate(
             self.config['credentials'],
             cookie_name,
             cookie_key,
             cookie_expiry
         )
+
+    def _ensure_config_cookie_key(self) -> str:
+        """
+        Return the cookie signing key stored in the config, generating a
+        random one when it is missing or still the old public default.
+        A known key would let anybody forge login cookies.
+        """
+        with self._shared.lock:
+            key = self.config['cookie'].get('key')
+            if not key or key == _INSECURE_DEFAULT_COOKIE_KEY or len(str(key)) < 16:
+                key = secrets.token_urlsafe(32)
+                self.config['cookie']['key'] = key
+                self._save_config()
+            return key
 
     def _create_default_config(self):
         """
@@ -73,8 +137,8 @@ class AuthManager:
             bcrypt.gensalt(rounds=self.BCRYPT_ROUNDS)
         ).decode('utf-8')
 
-        # Use environment variable for cookie key, fallback to default for development
-        cookie_key = os.getenv('COOKIE_SECRET_KEY', 'rebrickable_storage_secret_key_12345')
+        # Use environment variable for cookie key, otherwise a random per-install key
+        cookie_key = os.getenv('COOKIE_SECRET_KEY') or secrets.token_urlsafe(32)
         
         default_config = {
             'credentials': {
@@ -98,8 +162,12 @@ class AuthManager:
             }
         }
 
+        # Optional demo account (set CREATE_DEMO_USER=false to disable)
+        if os.getenv('CREATE_DEMO_USER', 'true').lower() in ('false', '0', 'no'):
+            default_config['credentials']['usernames'] = {}
+
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.config_path, 'w') as file:
+        with open(self.config_path, 'w', encoding='utf-8') as file:
             yaml.dump(default_config, file)
         
         # Set secure permissions
@@ -117,92 +185,102 @@ class AuthManager:
         """
         return self.session_timeout.check_timeout(username, self.audit_logger)
     
-    def _check_rate_limit(self, username: str) -> tuple[bool, str]:
+    # ------------------------------------------------------------------
+    # Login with lockout
+    # ------------------------------------------------------------------
+    def _refresh_lockouts(self) -> None:
         """
-        Check if user has exceeded login rate limit.
-        
-        Args:
-            username: Username attempting to login
-            
-        Returns:
-            Tuple of (is_allowed, error_message)
+        Start the lockout timer for users that reached the failed-attempt
+        limit and release users whose lockout expired.
+        streamlit-authenticator itself refuses logins once
+        ``failed_login_attempts >= MAX_LOGIN_ATTEMPTS`` but never resets it.
         """
-        if username not in self.config['credentials']['usernames']:
-            return True, ""
-        
-        user_data = self.config['credentials']['usernames'][username]
-        failed_attempts = user_data.get('failed_login_attempts', 0)
-        locked_until = user_data.get('locked_until')
-        
-        # Check if account is locked
-        if locked_until:
-            try:
-                locked_until_dt = datetime.fromisoformat(locked_until)
-                if datetime.now() < locked_until_dt:
-                    remaining = (locked_until_dt - datetime.now()).total_seconds() / 60
-                    return False, f"Account locked. Try again in {int(remaining)} minutes"
-                else:
-                    # Lock expired, reset
-                    user_data['failed_login_attempts'] = 0
-                    user_data['locked_until'] = None
-                    self._save_config()
-            except Exception:
-                pass
-        
-        # Check failed attempts (lock after 5 failed attempts)
-        if failed_attempts >= 5:
-            # Lock account for 15 minutes
-            from datetime import timedelta
-            locked_until = (datetime.now() + timedelta(minutes=15)).isoformat()
-            user_data['locked_until'] = locked_until
-            self._save_config()
-            
-            if self.audit_logger:
-                self.audit_logger.log_security_event(
-                    "ACCOUNT_LOCKED",
-                    username,
-                    f"Too many failed login attempts ({failed_attempts})"
+        changed = False
+        now = datetime.now()
+        with self._shared.lock:
+            for uname, user in self.config['credentials']['usernames'].items():
+                attempts = int(user.get('failed_login_attempts', 0) or 0)
+                locked_until = user.get('locked_until')
+                if locked_until:
+                    try:
+                        if now >= datetime.fromisoformat(str(locked_until)):
+                            user['failed_login_attempts'] = 0
+                            user['locked_until'] = None
+                            changed = True
+                    except ValueError:
+                        user['locked_until'] = None
+                        changed = True
+                elif attempts >= MAX_LOGIN_ATTEMPTS:
+                    user['locked_until'] = (now + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
+                    changed = True
+                    if self.audit_logger:
+                        self.audit_logger.log_security_event(
+                            "ACCOUNT_LOCKED", uname,
+                            f"Too many failed login attempts ({attempts})"
+                        )
+            if changed:
+                self._save_config()
+
+    def render_login_form(self) -> None:
+        """
+        Render the login form with brute-force protection.
+
+        Failed attempts are counted per user in the shared config, the account
+        is locked for LOCKOUT_MINUTES after MAX_LOGIN_ATTEMPTS failures.
+        """
+        self._refresh_lockouts()
+        failed_before = self._total_failed_attempts()
+        try:
+            self.authenticator.login(location="main", max_login_attempts=MAX_LOGIN_ATTEMPTS)
+        except LoginError as e:
+            if "attempts" in str(e).lower():
+                st.error(
+                    f"🔒 Too many failed login attempts – this account is locked for up to "
+                    f"{LOCKOUT_MINUTES} minutes. Please try again later."
                 )
-            
-            return False, "Too many failed login attempts. Account locked for 15 minutes"
-        
-        return True, ""
-    
-    def _record_login_attempt(self, username: str, success: bool):
-        """
-        Record login attempt for rate limiting and audit logging.
-        
-        Args:
-            username: Username that attempted login
-            success: Whether login was successful
-        """
-        if username not in self.config['credentials']['usernames']:
+            else:
+                st.error(f"❌ {e}")
             return
-        
-        user_data = self.config['credentials']['usernames'][username]
-        
-        if success:
-            # Reset failed attempts on successful login
-            user_data['failed_login_attempts'] = 0
-            user_data['locked_until'] = None
-            if self.audit_logger:
-                self.audit_logger.log_login_attempt(username, True)
-        else:
-            # Increment failed attempts
-            failed_attempts = user_data.get('failed_login_attempts', 0) + 1
-            user_data['failed_login_attempts'] = failed_attempts
-            if self.audit_logger:
-                self.audit_logger.log_login_attempt(username, False)
-        
-        self._save_config()
+
+        status = st.session_state.get("authentication_status")
+        username = st.session_state.get("username")
+        if status is True and username:
+            self._record_login_success(username)
+            self.session_timeout.update_activity()
+        elif status is False:
+            if self._total_failed_attempts() > failed_before:
+                # A new failed attempt: persist stauth's in-memory counters
+                with self._shared.lock:
+                    self._save_config()
+                self._refresh_lockouts()
+                if self.audit_logger:
+                    self.audit_logger.log_login_attempt("unknown", False)
+            st.error("❌ Incorrect username or password.")
+
+    def _total_failed_attempts(self) -> int:
+        return sum(
+            int(u.get('failed_login_attempts', 0) or 0)
+            for u in self.config['credentials']['usernames'].values()
+        )
+
+    def _record_login_success(self, username: str) -> None:
+        if st.session_state.get("_login_recorded_for") == username:
+            return
+        st.session_state["_login_recorded_for"] = username
+        with self._shared.lock:
+            user = self.config['credentials']['usernames'].get(username)
+            if user is not None:
+                user['failed_login_attempts'] = 0
+                user['locked_until'] = None
+                self._save_config()
+        if self.audit_logger:
+            self.audit_logger.log_login_attempt(username, True)
     
     def _save_config(self):
         """
-        Save configuration to file with secure permissions.
+        Save configuration to file (atomic, secure permissions, locked).
         """
-        with open(self.config_path, 'w') as file:
-            yaml.dump(self.config, file)
-        set_secure_file_permissions(self.config_path)
+        self._shared.save()
 
     def register_user(self):
         """
@@ -216,18 +294,18 @@ class AuthManager:
                 merge_username_email=True,
                 password_hint=False,
                 captcha=False,
-                clear_on_submit=False
+                clear_on_submit=True
             )
             if email:
-                st.success("User registered successfully")
+                st.toast("✅ Account created – you can log in now.", icon="🎉")
+                st.success(f"✅ Account created. Open the **🔐 Login** tab and log in with **{email}**.")
                 
-                # Initialize rate limiting fields for new user
-                if username in self.config['credentials']['usernames']:
-                    self.config['credentials']['usernames'][username]['failed_login_attempts'] = 0
-                    self.config['credentials']['usernames'][username]['locked_until'] = None
-
-                # Save updated config
-                self._save_config()
+                # Initialize rate limiting fields for new user and save
+                with self._shared.lock:
+                    if username in self.config['credentials']['usernames']:
+                        self.config['credentials']['usernames'][username]['failed_login_attempts'] = 0
+                        self.config['credentials']['usernames'][username]['locked_until'] = None
+                    self._save_config()
                 
                 # Log registration
                 if self.audit_logger:
@@ -238,87 +316,26 @@ class AuthManager:
 
     def logout(self, skip_audit_log: bool = False):
         """
-        Handle user logout with audit logging.
+        Render the logout button and handle the click (with audit logging).
         
         Args:
-            skip_audit_log: If True, skip audit logging (used for timeout scenarios)
+            skip_audit_log: If True, skip audit logging
         """
         username = st.session_state.get("username")
         was_authenticated = st.session_state.get("authentication_status") is True
         
-        # Call the authenticator's logout (renders button and handles click)
-        self.authenticator.logout()
+        self.authenticator.logout(button_name="🚪 Logout", location="main", key="logout_button")
         
-        # Only log if user actually logged out (status changed from True to False/None)
         is_authenticated = st.session_state.get("authentication_status") is True
-        if was_authenticated and not is_authenticated and username and self.audit_logger and not skip_audit_log:
-            self.audit_logger.log_logout(username)
+        if was_authenticated and not is_authenticated:
+            st.session_state.pop("last_activity", None)
+            st.session_state.pop("_login_recorded_for", None)
+            if username and self.audit_logger and not skip_audit_log:
+                self.audit_logger.log_logout(username)
 
-    def save_user_session(self, username: str, session_data: dict, user_data_dir: Path):
-        """
-        Save user session data to JSON file.
-        
-        Args:
-            username: Username for the session
-            session_data: Dictionary containing session state data
-            user_data_dir: Path to user data directory
-        """
-        user_path = user_data_dir / username
-        session_file = user_path / "session_data.json"
-
-        serializable_data = {
-            'found_counts': {str(k): v for k, v in session_data.get('found_counts', {}).items()},
-            'locations_index': session_data.get('locations_index', {}),
-            'sets_metadata': session_data.get('sets_metadata'),
-            'sets_inventories_cache': session_data.get('sets_inventories_cache', {}),
-            'last_updated': datetime.now().isoformat()
-        }
-
-        user_path.mkdir(parents=True, exist_ok=True)
-        with open(session_file, 'w') as f:
-            json.dump(serializable_data, f, indent=2)
-
-    def load_user_session(self, username: str, user_data_dir: Path) -> dict:
-        """
-        Load user session data from JSON file.
-        
-        Args:
-            username: Username for the session
-            user_data_dir: Path to user data directory
-            
-        Returns:
-            dict: Session data dictionary, or empty dict if file doesn't exist
-        """
-        user_path = user_data_dir / username
-        session_file = user_path / "session_data.json"
-
-        if session_file.exists():
-            with open(session_file, 'r') as f:
-                data = json.load(f)
-                if 'found_counts' in data:
-                    parsed = {}
-                    for k, v in data['found_counts'].items():
-                        parsed[eval(k)] = v
-                    data['found_counts'] = parsed
-                # Sets data is already in the correct format (lists/dicts)
-                # No need to parse sets_metadata or sets_inventories_cache
-                return data
-        return {}
-
-    def reset_password(self):
-        """
-        Handle password reset for authenticated user with audit logging.
-        
-        Displays success/error messages in the UI.
-        """
-        try:
-            username = st.session_state.get("username")
-            if username and self.authenticator.reset_password(username):
-                st.success("Password modified successfully")
-                self._save_config()
-                
-                # Log password change
-                if self.audit_logger:
-                    self.audit_logger.log_password_change(username)
-        except Exception as e:
-            st.error(f"Password reset failed: {e}")
+    def force_logout(self) -> None:
+        """Log out without rendering anything (used for session timeouts)."""
+        if st.session_state.get("authentication_status"):
+            self.authenticator.logout(location="unrendered")
+        for key in ("last_activity", "session_timeout_logged", "_login_recorded_for"):
+            st.session_state.pop(key, None)

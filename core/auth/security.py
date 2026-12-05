@@ -206,6 +206,9 @@ def validate_image_file(uploaded_file, max_size_mb: float = 1.0) -> tuple[bool, 
     Returns:
         Tuple of (is_valid, error_message)
     """
+    if max_size_mb is None:
+        import os
+        max_size_mb = float(os.getenv("MAX_FILE_SIZE_MB", "1.0"))
     # Check file size
     max_size_bytes = int(max_size_mb * 1024 * 1024)
     if uploaded_file.size > max_size_bytes:
@@ -239,7 +242,17 @@ def validate_image_file(uploaded_file, max_size_mb: float = 1.0) -> tuple[bool, 
         return False, f"Error validating image: {str(e)}"
 
 
-def validate_csv_file(uploaded_file, max_size_mb: float = 1.0) -> tuple[bool, str]:
+def upload_limit_mb() -> int:
+    """Per-file upload limit (MB) shown by the file uploaders (MAX_FILE_SIZE_MB)."""
+    import math
+    import os
+    try:
+        return max(1, math.ceil(float(os.getenv("MAX_FILE_SIZE_MB", "1.0"))))
+    except ValueError:
+        return 1
+
+
+def validate_csv_file(uploaded_file, max_size_mb: float = None) -> tuple[bool, str]:
     """
     Validate uploaded CSV file for security.
     
