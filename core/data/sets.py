@@ -6,11 +6,56 @@ and part searching within owned sets.
 """
 
 import json
+import os
+import re
+import tempfile
 import pandas as pd
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime
-from core.external.rebrickable_api import RebrickableAPI, APIError
+from core.external.rebrickable_api import RebrickableAPI, APIError, RateLimitError
+
+# Rebrickable set numbers look like "31147-1", "10294-1", "fig-012345-1",
+# "6000-1", "llca8-1" ... Only letters, digits and dashes are allowed: the set
+# number is used as a file name in the shared inventory cache.
+SET_NUMBER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-]{0,39}$")
+
+
+def normalize_set_number(set_number) -> str:
+    """
+    Normalise and validate a set number.
+
+    A missing version suffix is added ("31147" -> "31147-1"), which is what
+    Rebrickable expects.
+
+    Raises:
+        ValueError: if the set number contains characters other than letters,
+                    digits and dashes.
+    """
+    value = str(set_number).strip()
+    if not value or value.lower() == "nan":
+        raise ValueError("Set number cannot be empty")
+    if not SET_NUMBER_RE.match(value):
+        raise ValueError(f"Invalid set number '{value[:40]}' (use letters, digits and '-', e.g. 31147-1)")
+    if not re.search(r"-\d+$", value):
+        value = f"{value}-1"
+    return value
+
+
+def _atomic_write_json(path: Path, data) -> None:
+    """Write JSON to ``path`` atomically (temp file + rename)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class SetsManager:
@@ -98,12 +143,18 @@ class SetsManager:
             
             # Parse sets from dataframe
             sets = []
+            invalid = []
             for _, row in df.iterrows():
+                try:
+                    set_number = normalize_set_number(row[actual_columns["set_number"]])
+                except ValueError:
+                    invalid.append(str(row[actual_columns["set_number"]])[:40])
+                    continue
                 set_data = {
-                    "set_number": str(row[actual_columns["set_number"]]).strip(),
-                    "quantity": int(row[actual_columns["quantity"]]),
+                    "set_number": set_number,
+                    "quantity": self._parse_int(row[actual_columns["quantity"]], 1),
                     "includes_spares": self._parse_bool(row[actual_columns["includes_spares"]]),
-                    "inventory_version": int(row[actual_columns["inventory_ver"]]),
+                    "inventory_version": self._parse_int(row[actual_columns["inventory_ver"]], 1),
                     "source_csv": source_name,
                     "date_added": datetime.now().isoformat(),
                     "inventory_fetched": False,
@@ -115,9 +166,15 @@ class SetsManager:
             
             if not sets:
                 raise ValueError("CSV file contains no valid sets")
+            if invalid:
+                raise ValueError(
+                    f"CSV contains {len(invalid)} invalid set number(s): {', '.join(invalid[:5])}"
+                )
             
             return sets
             
+        except ValueError:
+            raise
         except pd.errors.EmptyDataError:
             raise ValueError("CSV file is empty")
         except pd.errors.ParserError as e:
@@ -127,6 +184,15 @@ class SetsManager:
         except Exception as e:
             raise ValueError(f"Error reading CSV file: {str(e)}")
     
+    @staticmethod
+    def _parse_int(value, default: int) -> int:
+        """Parse an integer cell, falling back to ``default`` for blanks/garbage."""
+        try:
+            number = int(float(value))
+            return number if number > 0 else default
+        except (TypeError, ValueError):
+            return default
+
     def _parse_bool(self, value) -> bool:
         """Parse boolean value from CSV (handles 'true', 'True', '1', etc.)."""
         if isinstance(value, bool):
@@ -148,8 +214,7 @@ class SetsManager:
             "last_updated": datetime.now().isoformat()
         }
         
-        with open(self.sets_metadata_file, 'w', encoding='utf-8') as f:
-            json.dump(metadata, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(self.sets_metadata_file, metadata)
     
     def load_sets_metadata(self) -> List[Dict]:
         """
@@ -165,9 +230,25 @@ class SetsManager:
             with open(self.sets_metadata_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 return data.get("sets", [])
-        except (json.JSONDecodeError, IOError):
-            # If file is corrupted, return empty list
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Keep the damaged file for manual recovery instead of silently
+            # overwriting it with an empty collection on the next save.
+            backup = self.sets_metadata_file.with_name(
+                f"{self.sets_metadata_file.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S}"
+            )
+            try:
+                self.sets_metadata_file.rename(backup)
+            except OSError:
+                pass
             return []
+        except OSError:
+            return []
+
+    def _inventory_file(self, set_number: str) -> Path:
+        """Path of the shared cached inventory for ``set_number`` (validated)."""
+        if not SET_NUMBER_RE.match(str(set_number)):
+            raise ValueError(f"Invalid set number: {str(set_number)[:40]}")
+        return self.inventories_dir / f"{set_number}.json"
     
     def add_manual_set(self, set_number: str) -> Dict:
         """
@@ -182,10 +263,7 @@ class SetsManager:
         Raises:
             ValueError: If set number is invalid or duplicate
         """
-        # Validate set number format (basic validation)
-        set_number = set_number.strip()
-        if not set_number:
-            raise ValueError("Set number cannot be empty")
+        set_number = normalize_set_number(set_number)
         
         # Check for duplicates
         existing_sets = self.load_sets_metadata()
@@ -214,8 +292,11 @@ class SetsManager:
     
     def delete_set(self, set_number: str) -> None:
         """
-        Delete a set and its inventory data.
-        
+        Remove a set from the user's collection.
+
+        The inventory in the global cache is kept: it is shared with other
+        users (and other source groups) and costs API calls to re-download.
+
         Args:
             set_number: Set number to delete
         """
@@ -227,11 +308,6 @@ class SetsManager:
         
         # Save updated metadata
         self.save_sets_metadata(updated_sets)
-        
-        # Delete inventory file if it exists
-        inventory_file = self.inventories_dir / f"{set_number}.json"
-        if inventory_file.exists():
-            inventory_file.unlink()
     
     def delete_source_group(self, source_name: str) -> None:
         """
@@ -243,20 +319,11 @@ class SetsManager:
         # Load existing sets
         sets = self.load_sets_metadata()
         
-        # Get set numbers to delete (for inventory cleanup)
-        sets_to_delete = [s["set_number"] for s in sets if s["source_csv"] == source_name]
-        
-        # Filter out sets from this source
+        # Filter out sets from this source (shared inventory cache is kept)
         updated_sets = [s for s in sets if s["source_csv"] != source_name]
         
         # Save updated metadata
         self.save_sets_metadata(updated_sets)
-        
-        # Delete inventory files
-        for set_number in sets_to_delete:
-            inventory_file = self.inventories_dir / f"{set_number}.json"
-            if inventory_file.exists():
-                inventory_file.unlink()
     
     def get_sets_by_source(self) -> Dict[str, List[Dict]]:
         """
@@ -277,49 +344,28 @@ class SetsManager:
         
         return grouped
     
-    def fetch_inventory(self, set_number: str, api_client: RebrickableAPI) -> Dict:
+    @staticmethod
+    def _apply_inventory_to_metadata(set_data: Dict, inventory: Dict) -> None:
+        set_data["inventory_fetched"] = True
+        set_data["inventory_fetch_date"] = inventory.get("fetch_date", "unknown")
+        set_data["set_name"] = inventory.get("set_name", set_data["set_number"])
+        set_data["part_count"] = inventory.get("total_parts", 0)
+
+    def _get_inventory(self, set_number: str, api_client: Optional[RebrickableAPI]) -> Optional[Dict]:
         """
-        Fetch inventory for a single set from Rebrickable API.
-        First checks global cache, only fetches from API if not cached.
+        Return the inventory of a set from the shared cache, downloading it
+        from Rebrickable when it is not cached and an API client is given.
 
-        Args:
-            set_number: LEGO set number
-            api_client: Configured API client
-
-        Returns:
-            Inventory data dictionary
-
-        Raises:
-            APIError: If API call fails
+        Returns None when the set is not cached and no client is available.
         """
-        # Check if inventory already exists in global cache
-        inventory_file = self.inventories_dir / f"{set_number}.json"
-        if inventory_file.exists():
-            try:
-                with open(inventory_file, 'r', encoding='utf-8') as f:
-                    cached_inventory = json.load(f)
+        cached = self.load_inventory(set_number)
+        if cached is not None:
+            return cached
+        if api_client is None:
+            return None
 
-                # Update set metadata with cached info
-                sets = self.load_sets_metadata()
-                for set_data in sets:
-                    if set_data["set_number"] == set_number:
-                        set_data["inventory_fetched"] = True
-                        set_data["inventory_fetch_date"] = cached_inventory.get("fetch_date", "unknown")
-                        set_data["set_name"] = cached_inventory.get("set_name", set_number)
-                        set_data["part_count"] = cached_inventory.get("total_parts", 0)
-                        break
-                self.save_sets_metadata(sets)
-
-                return cached_inventory
-            except (json.JSONDecodeError, IOError):
-                # If cached file is corrupted, fetch from API
-                pass
-
-        # Get set info and parts from API
         set_info = api_client.get_set_info(set_number)
         parts = api_client.get_set_parts(set_number, include_spares=True)
-
-        # Build inventory structure
         inventory = {
             "set_number": set_number,
             "set_name": set_info["name"],
@@ -327,90 +373,139 @@ class SetsManager:
             "parts": parts,
             "total_parts": len(parts)
         }
+        _atomic_write_json(self._inventory_file(set_number), inventory)
+        return inventory
 
-        # Save to global cache
-        with open(inventory_file, 'w', encoding='utf-8') as f:
-            json.dump(inventory, f, indent=2, ensure_ascii=False)
+    def fetch_inventory(self, set_number: str, api_client: Optional[RebrickableAPI]) -> Optional[Dict]:
+        """
+        Fetch inventory for a single set (global cache first, then the API)
+        and update the user's metadata.
 
-        # Update set metadata
+        Raises:
+            APIError: If API call fails (RateLimitError on HTTP 429)
+        """
+        inventory = self._get_inventory(set_number, api_client)
+        if inventory is None:
+            return None
         sets = self.load_sets_metadata()
         for set_data in sets:
             if set_data["set_number"] == set_number:
-                set_data["inventory_fetched"] = True
-                set_data["inventory_fetch_date"] = inventory["fetch_date"]
-                set_data["set_name"] = set_info["name"]
-                set_data["part_count"] = len(parts)
-                break
+                self._apply_inventory_to_metadata(set_data, inventory)
         self.save_sets_metadata(sets)
-
         return inventory
 
-    
-    def fetch_all_inventories(self, api_client: RebrickableAPI, 
+    def link_cached_inventories(self) -> int:
+        """
+        Mark sets whose inventory already exists in the shared cache as
+        fetched. Needs no API key and makes no network calls.
+
+        Returns:
+            Number of sets that were linked.
+        """
+        sets = self.load_sets_metadata()
+        linked = 0
+        for set_data in sets:
+            if set_data.get("inventory_fetched"):
+                continue
+            inventory = self.load_inventory(set_data["set_number"])
+            if inventory is not None:
+                self._apply_inventory_to_metadata(set_data, inventory)
+                linked += 1
+        if linked:
+            self.save_sets_metadata(sets)
+        return linked
+
+    def fetch_all_inventories(self, api_client: Optional[RebrickableAPI],
                              progress_callback=None) -> Dict:
         """
         Fetch inventories for all sets in collection.
-        
+
+        Cached inventories are used first. Downloads are paced by the API
+        client (about 1 request per second) and the loop stops at the first
+        HTTP 429 so the API key does not get blocked.
+
         Args:
-            api_client: Configured API client
+            api_client: Configured API client, or None to only link cached inventories
             progress_callback: Optional callback for progress updates
                              Called with (current_index, total_sets, set_number, status)
-            
+
         Returns:
-            Statistics dictionary with success/failure counts and errors
+            Statistics dictionary with success/failure counts and errors.
+            ``rate_limited`` is True when the loop was stopped by a 429.
         """
         sets = self.load_sets_metadata()
-        
+
         stats = {
             "total_sets": len(sets),
             "successful": 0,
             "failed": 0,
             "skipped": 0,
+            "from_cache": 0,
+            "not_cached": 0,
+            "rate_limited": False,
             "errors": []
         }
-        
+
         for idx, set_data in enumerate(sets):
             set_number = set_data["set_number"]
-            
-            # Skip if already fetched (cached)
-            if set_data.get("inventory_fetched", False):
+
+            # Already linked and the shared file still exists
+            if set_data.get("inventory_fetched", False) and self.load_inventory(set_number) is not None:
                 stats["skipped"] += 1
                 if progress_callback:
                     progress_callback(idx + 1, len(sets), set_number, "skipped (cached)")
                 continue
-            
-            # Notify progress
+
             if progress_callback:
                 progress_callback(idx + 1, len(sets), set_number, "fetching")
-            
+
             try:
-                # Fetch inventory
-                self.fetch_inventory(set_number, api_client)
+                was_cached = self.load_inventory(set_number) is not None
+                inventory = self._get_inventory(set_number, api_client)
+                if inventory is None:
+                    stats["not_cached"] += 1
+                    set_data["inventory_fetched"] = False
+                    if progress_callback:
+                        progress_callback(idx + 1, len(sets), set_number, "not cached (no API key)")
+                    continue
+
+                self._apply_inventory_to_metadata(set_data, inventory)
+                self.save_sets_metadata(sets)
                 stats["successful"] += 1
-                
+                if was_cached:
+                    stats["from_cache"] += 1
+
                 if progress_callback:
                     progress_callback(idx + 1, len(sets), set_number, "success")
-                    
+
+            except RateLimitError as e:
+                # Stop immediately - continuing would only produce more 429s
+                stats["rate_limited"] = True
+                stats["failed"] += 1
+                stats["errors"].append(f"Set {set_number}: {str(e)} Stopped fetching remaining sets.")
+                if progress_callback:
+                    progress_callback(idx + 1, len(sets), set_number, f"rate limited: {str(e)}")
+                break
+
             except APIError as e:
-                # Log error and continue
                 error_msg = f"Set {set_number}: {str(e)}"
                 stats["errors"].append(error_msg)
                 stats["failed"] += 1
-                
+
                 if progress_callback:
                     progress_callback(idx + 1, len(sets), set_number, f"failed: {str(e)}")
-                    
+
             except Exception as e:
-                # Unexpected error
                 error_msg = f"Set {set_number}: Unexpected error - {str(e)}"
                 stats["errors"].append(error_msg)
                 stats["failed"] += 1
-                
+
                 if progress_callback:
                     progress_callback(idx + 1, len(sets), set_number, f"error: {str(e)}")
-        
+
+        self.save_sets_metadata(sets)
         return stats
-    
+
     def load_inventory(self, set_number: str) -> Optional[Dict]:
         """
         Load cached inventory for a set.
@@ -421,8 +516,11 @@ class SetsManager:
         Returns:
             Inventory data dictionary or None if not cached
         """
-        inventory_file = self.inventories_dir / f"{set_number}.json"
-        
+        try:
+            inventory_file = self._inventory_file(set_number)
+        except ValueError:
+            return None
+
         if not inventory_file.exists():
             return None
         
@@ -462,6 +560,12 @@ class SetsManager:
         Args:
             session_state: Streamlit session state object
         """
+        # Link inventories other users already downloaded (no API calls)
+        try:
+            self.link_cached_inventories()
+        except OSError:
+            pass
+
         # Load sets metadata
         session_state["sets_metadata"] = self.load_sets_metadata()
         
@@ -554,7 +658,9 @@ class SetsManager:
         # Search through each set's inventory
         for set_data in sets_to_search:
             set_number = set_data["set_number"]
-            set_name = set_data.get("set_name", set_number)
+            set_name = set_data.get("set_name") or set_number
+            copies = max(1, int(set_data.get("quantity", 1) or 1))
+            include_spares = set_data.get("includes_spares", True)
             
             # Load inventory from cache or disk
             if inventories_cache and set_number in inventories_cache:
@@ -574,9 +680,11 @@ class SetsManager:
                 if (part_num, color_name) not in search_set:
                     continue
                 
-                # Extract part details
-                quantity = part.get("quantity", 0)
+                # Extract part details (owned copies of the set multiply the count)
                 is_spare = part.get("is_spare", False)
+                if is_spare and not include_spares:
+                    continue
+                quantity = int(part.get("quantity", 0)) * copies
                 
                 # Create key tuple
                 key = (part_num, color_name)
