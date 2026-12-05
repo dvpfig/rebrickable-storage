@@ -310,6 +310,9 @@ with col2:
             default=names,
             key="collection_files_selected",
             persist_state="session",
+            # Inside a column Streamlit keeps chips on one horizontally scrolling
+            # row by default; wrap so every selected list stays visible.
+            wrap=True,
             help="Uploaded on the My Parts page. Deselect lists you don't want to search in.",
         )
     else:

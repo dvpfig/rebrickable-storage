@@ -286,6 +286,7 @@ def manage_default_collection(user_collection_dir: Path):
         format_func=lambda k: labels[k],
         key="collection_files_to_delete",
         placeholder="Choose files…",
+        wrap=True,
     )
     if st.button(f"🗑️ Delete selected ({len(selected)})", disabled=not selected, key="delete_collection_files"):
         _confirm_delete_collection_files(selected)

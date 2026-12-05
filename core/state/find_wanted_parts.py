@@ -84,7 +84,7 @@ def select_sets_widget(sets_list: list, key: str, label: str = "Sets to search")
         st.session_state[key] = [n for n in st.session_state[key] if n in names]
     return st.multiselect(
         label, options=options, format_func=lambda n: names.get(n, n), key=key,
-        placeholder="Choose sets (or use “Select all”)", persist_state="session",
+        placeholder="Choose sets (or use “Select all”)", persist_state="session", wrap=True,
     )
 
 
