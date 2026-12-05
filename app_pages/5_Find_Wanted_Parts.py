@@ -256,21 +256,36 @@ with col1:
     )
     if uploads:
         store = {i["name"]: i for i in st.session_state.get(WANTED_STORE, [])}
+        rejected, added = [], 0
         for file in uploads:
             ok, msg = validate_csv_file(file, max_size_mb=max_file_size_mb)
             if not ok:
-                flash(f"{file.name}: {msg}", "error")
+                rejected.append(f"`{file.name}`: {msg}")
                 continue
             try:
                 load_wanted_files([file])
             except Exception as e:
-                flash(f"{file.name}: {e}", "error")
+                rejected.append(f"`{file.name}`: {e}")
                 continue
             store[safe_filename(file.name)] = {"name": safe_filename(file.name), "data": file.getvalue()}
-        set_wanted_store(list(store.values()))
-        reset_pickup_state()
+            added += 1
+        # Shown until the next upload – a toast is too easy to miss here
+        st.session_state["wanted_upload_errors"] = rejected
+        if added:
+            set_wanted_store(list(store.values()))
+            reset_pickup_state()
+            flash(f"Added {added} wanted list(s)")
         st.session_state["wanted_uploader_nonce"] = nonce + 1
         st.rerun()
+
+    if st.session_state.get("wanted_upload_errors"):
+        errors = st.session_state["wanted_upload_errors"]
+        st.error(
+            f"❌ {len(errors)} file(s) not added:\n\n" + "\n".join(f"* {e}" for e in errors)
+        )
+        if st.button("OK", key="dismiss_wanted_errors"):
+            st.session_state["wanted_upload_errors"] = []
+            st.rerun()
 
     wanted_files = wanted_file_objects()
     exclude_spares = st.checkbox(

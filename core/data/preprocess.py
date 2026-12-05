@@ -72,6 +72,17 @@ def read_csv_text(file) -> pd.DataFrame:
     return pd.read_csv(io.StringIO(text or ""), sep=sep, dtype=str, keep_default_na=False)
 
 
+SETS_LIST_HINT = (
+    "This is a **sets list** (column *Set Number*), not a parts list. Import it on **📦 My Sets**. "
+    "To use the parts of a set here, export the set's parts list from Rebrickable (Part, Color, Quantity)."
+)
+
+
+def _looks_like_sets_list(columns) -> bool:
+    cols = {str(c).strip().title() for c in columns}
+    return "Set Number" in cols and "Part" not in cols
+
+
 def sanitize_and_validate(df, required, label):
     """
     Sanitize column names and validate required columns exist.
@@ -82,6 +93,8 @@ def sanitize_and_validate(df, required, label):
     df.columns = df.columns.str.strip().str.title()
     missing = [c for c in required if c not in df.columns]
     if missing:
+        if _looks_like_sets_list(df.columns):
+            raise ValueError(SETS_LIST_HINT)
         raise ValueError(f"File {Path(str(label)).name} missing required columns: {', '.join(missing)}")
     return df
 
@@ -113,6 +126,8 @@ def validate_collection_csv(file):
         return False, f"Could not read CSV: {e}", [], 0
     cols = {c.strip().title() for c in df.columns}
     missing = [c for c in ("Part", "Color", "Quantity") if c not in cols]
+    if missing and _looks_like_sets_list(cols):
+        return False, SETS_LIST_HINT, [], 0
     if missing:
         return False, f"Missing required column(s): {', '.join(missing)}. Use a Rebrickable parts CSV export.", [], 0
     warnings = []

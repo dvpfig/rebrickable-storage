@@ -205,14 +205,14 @@ with col_collection1:
 
     # Validate (size, extension, columns) and save once, then clear the uploader
     if uploaded_files_list:
-        validated_files = []
+        validated_files, rejected = [], []
         for file in uploaded_files_list:
             is_valid, error_msg = validate_csv_file(file, max_size_mb=max_file_size_mb)
             warnings = []
             if is_valid:
                 is_valid, error_msg, warnings, n_rows = validate_collection_csv(file)
             if not is_valid:
-                flash(f"{file.name}: {error_msg}", "error")
+                rejected.append(f"`{file.name}`: {error_msg}")
                 continue
             for w in warnings:
                 flash(f"{file.name}: {w}", "warning")
@@ -228,8 +228,17 @@ with col_collection1:
             st.session_state["precompute_collection_done"] = False
             st.session_state["precompute_done"] = False
             flash(f"Saved {len(saved)} parts list(s): {', '.join(saved)}")
+        # Shown until the next upload – a toast is too easy to miss
+        st.session_state["parts_upload_errors"] = rejected
         st.session_state["parts_uploader_nonce"] = upload_nonce + 1
         st.rerun()
+
+    if st.session_state.get("parts_upload_errors"):
+        _errors = st.session_state["parts_upload_errors"]
+        st.error(f"❌ {len(_errors)} file(s) not saved:\n\n" + "\n".join(f"* {e}" for e in _errors))
+        if st.button("OK", key="dismiss_parts_errors"):
+            st.session_state["parts_upload_errors"] = []
+            st.rerun()
 
 # Column 2: Current Parts Collection files
 with col_collection2:
