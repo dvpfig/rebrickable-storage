@@ -283,7 +283,9 @@ Inside a card:
 * **🎨 alternative colors** in the same location, with a slider for how close the colors must be;
 * **📌 Also available here (second location)** – parts whose *Notes* point to this location;
 * **Mark all found ✔** / **Clear found ✖** for the whole location;
-* **🔍 See RB image** for printed parts where the BrickArchitect image is generic.
+* **🔍 See RB image** for printed parts where the BrickArchitect image is generic;
+* parts without any image (e.g. printed minifig parts, sticker sheets) get **🔍 Get RB image** (needs a saved
+  Rebrickable API key) and an upload box for your own image. Images found once are kept for everyone.
 
 The **📈 Summary & Progress by Location** table at the bottom shows the overall progress
 (**🔄 Refresh** updates it).

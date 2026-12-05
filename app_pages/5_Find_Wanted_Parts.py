@@ -33,7 +33,7 @@ from core.data.sets import SetsManager
 from core.state.find_wanted_parts import (
     render_missing_parts_by_set, render_set_search_section,
     render_second_location_parts, render_part_detail, render_location_actions, render_missing_parts_export,
-    render_direct_set_search_section, has_pr_or_pat_suffix, render_rb_image_button,
+    render_direct_set_search_section, render_part_image,
 )
 from ui.feedback import flash
 import os
@@ -774,12 +774,9 @@ else:
                             st.markdown(f"##### **{part_num}**")
                             if row["BA_part_name"]:
                                 st.markdown(row["BA_part_name"])
-                            if img_url:
-                                st.image(img_url, width=80)
-                            elif has_pr_or_pat_suffix(part_num):
-                                render_rb_image_button(part_num, "notfound_b", paths.cache_images_rb, api_key)
-                            else:
-                                st.text("🚫 No image")
+                            render_part_image(part_num, img_url, "notfound_b", width=80,
+                                              cache_rb_dir=paths.cache_images_rb, api_key=api_key or "",
+                                              upload_dir=user_uploaded_images_dir)
                         with right:
                             cols = st.columns([2.5, 1])
                             cols[0].markdown(render_color_cell(row["Color"], color_lookup), unsafe_allow_html=True)

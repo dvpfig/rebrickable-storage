@@ -93,46 +93,143 @@ def has_pr_or_pat_suffix(part_num: str) -> bool:
     return bool(_PR_PAT_PATTERN.search(str(part_num)))
 
 
-def render_rb_image_button(part_num: str, context_key: str, cache_rb_dir, api_key: str = None) -> None:
+def render_rb_image_button(part_num: str, context_key: str, cache_rb_dir, api_key: str = None,
+                           only_printed: bool = True, label: str = "🔍 See RB image") -> bool:
     """
-    Render a 'See RB image' button next to the BA image for parts with pr/pat suffixes.
-    
-    When clicked, fetches the RB image on demand and stores the state so it persists
-    across card collapse/expand. State is stored in session_state["rb_images_shown"].
-    
+    Show the Rebrickable image of a part on request.
+
+    Shows the image right away if it is already in the shared RB image cache
+    (no API call), otherwise a button that fetches it (one rate-limited API
+    call). The result persists across card collapse/expand via
+    session_state["rb_images_shown"].
+
     Args:
         part_num: The RB part number
         context_key: A unique context string to differentiate same part in different sections
         cache_rb_dir: Path to Rebrickable image cache directory
         api_key: Rebrickable API key
+        only_printed: Only render for printed/patterned parts (pr/pat suffix)
+        label: Button label
+
+    Returns:
+        True if an RB image is displayed.
     """
     import streamlit as st
+    from pathlib import Path
     from core.parts.images import fetch_rb_image_on_demand
-    
-    if not has_pr_or_pat_suffix(part_num):
-        return
-    
-    # Initialize session state for tracking shown RB images
-    if "rb_images_shown" not in st.session_state:
-        st.session_state["rb_images_shown"] = {}
-    
+    from core.infrastructure.paths import safe_filename
+
+    if only_printed and not has_pr_or_pat_suffix(part_num):
+        return False
+
+    shown = st.session_state.setdefault("rb_images_shown", {})
     state_key = f"rb_{part_num}_{context_key}"
-    
-    # Check if already shown (persists across collapse/expand)
-    if state_key in st.session_state["rb_images_shown"]:
-        rb_path = st.session_state["rb_images_shown"][state_key]
+
+    if state_key in shown:
+        rb_path = shown[state_key]
         if rb_path:
             st.image(rb_path, width=100, caption="RB image")
-        else:
-            st.caption("⚠️ RB image not available")
-        return
-    
-    # Show button - only fetch when clicked
-    btn_key = f"btn_rb_{part_num}_{context_key}"
-    if st.button("🔍 See RB image", key=btn_key, type="secondary"):
-        rb_path = fetch_rb_image_on_demand(str(part_num), cache_rb_dir, api_key)
-        st.session_state["rb_images_shown"][state_key] = rb_path
+            return True
+        st.caption("⚠️ No image on Rebrickable")
+        return False
+
+    cached = Path(cache_rb_dir) / safe_filename(f"{part_num}.png") if cache_rb_dir else None
+    if cached is not None and cached.exists():
+        st.image(str(cached), width=100, caption="RB image")
+        return True
+
+    if not api_key:
+        st.caption("Save a Rebrickable API key (📦 My Sets) to look up the image on Rebrickable.")
+        return False
+
+    if st.button(label, key=f"btn_rb_{part_num}_{context_key}", type="secondary"):
+        shown[state_key] = fetch_rb_image_on_demand(str(part_num), cache_rb_dir, api_key)
         _rerun_here()
+    return False
+
+
+def _known_rb_image(part_num: str, context_key: str, cache_rb_dir):
+    """RB image already fetched in this session or in the shared cache (no API call)."""
+    import streamlit as st
+    from pathlib import Path
+    from core.infrastructure.paths import safe_filename
+
+    path = st.session_state.get("rb_images_shown", {}).get(f"rb_{part_num}_{context_key}")
+    if path:
+        return path
+    if cache_rb_dir:
+        cached = Path(cache_rb_dir) / safe_filename(f"{part_num}.png")
+        if cached.exists():
+            return str(cached)
+    return None
+
+
+def render_part_image(part_num: str, img_url: str, context_key: str, width: int = 100,
+                      cache_rb_dir=None, api_key=None, upload_dir=None) -> None:
+    """
+    Image of a part with the same fallbacks everywhere:
+
+    * image found (BrickArchitect / custom / RB cache) → show it; printed parts
+      also get "See RB image" (the BA image is generic, without print);
+    * no image → RB image from the cache or a "Get RB image" button
+      (hint to save an API key if there is none), plus an optional custom
+      image upload when ``upload_dir`` is given.
+    """
+    import streamlit as st
+
+    part_num = str(part_num)
+    if img_url and not has_pr_or_pat_suffix(part_num):
+        st.image(img_url, width=width)
+        return
+    # Only resolved when an RB lookup may be needed (reads the key file)
+    if cache_rb_dir is None:
+        cache_rb_dir = _cache_rb_dir()
+    if api_key is None:
+        api_key = _current_api_key()
+
+    if img_url:  # printed part: generic BA image + its RB image on request
+        c_ba, c_rb = st.columns(2)
+        with c_ba:
+            st.image(img_url, width=80)
+        with c_rb:
+            render_rb_image_button(part_num, context_key, cache_rb_dir, api_key)
+        return
+
+    known = _known_rb_image(part_num, context_key, cache_rb_dir)
+    if known:
+        st.image(known, width=width, caption="RB image")
+        return
+    st.text("🚫 No image")
+    render_rb_image_button(part_num, context_key, cache_rb_dir, api_key,
+                           only_printed=False, label="🔍 Get RB image")
+    if upload_dir is not None:
+        _render_custom_image_upload(part_num, context_key, upload_dir)
+
+
+def _render_custom_image_upload(part_num: str, context_key: str, upload_dir) -> None:
+    """Small uploader to store a custom image for a part without image."""
+    import streamlit as st
+    from core.parts.images import save_user_uploaded_image, _fetch_images_for_parts
+    from core.infrastructure.paths import safe_filename
+    from core.infrastructure.session import short_key
+
+    uploaded_file = st.file_uploader(
+        "Upload image", type=["png", "jpg", "jpeg"],
+        key=short_key("upload", part_num, context_key),
+        label_visibility="collapsed",
+        help=f"Upload a custom image for part {part_num}",
+    )
+    if uploaded_file is None:
+        return
+    if save_user_uploaded_image(uploaded_file, part_num, upload_dir):
+        _fetch_images_for_parts.clear()
+        ext = uploaded_file.name.rsplit(".", 1)[-1].lower().replace("jpeg", "jpg")
+        saved = upload_dir / safe_filename(f"{part_num}.{ext if ext in ('png', 'jpg') else 'png'}")
+        st.session_state.setdefault("part_images_map", {})[part_num] = str(saved)
+        st.toast("✅ Image saved")
+        _rerun_here()
+    else:
+        st.error("❌ Failed to save image")
 
 
 def get_unfound_parts(merged_df: pd.DataFrame, color_lookup: Dict = None) -> List[Tuple[str, str]]:
@@ -231,28 +328,14 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
                 img_url = part_images_map.get(str(part_num), "")
                 ba_name = ba_part_names.get(str(part_num), "")
 
-                _has_print = has_pr_or_pat_suffix(str(part_num))
-
                 left, right = st.columns([1, 4])
 
                 with left:
                     st.markdown(f"##### **{part_num}**")
                     if ba_name:
                         st.markdown(f"{ba_name}")
-                    if _has_print:
-                        img_col_ba, img_col_rb = st.columns(2)
-                        with img_col_ba:
-                            if img_url:
-                                st.image(img_url, width=80)
-                            else:
-                                st.text("🚫 No image")
-                        with img_col_rb:
-                            render_rb_image_button(str(part_num), f"set_{set_key}", cache_rb_dir, api_key)
-                    else:
-                        if img_url:
-                            st.image(img_url, width=100)
-                        else:
-                            st.text("🚫 No image")
+                    render_part_image(str(part_num), img_url, f"set_{set_key}",
+                                      cache_rb_dir=cache_rb_dir, api_key=api_key or "")
 
                 with right:
                     # Header row matching location card style
@@ -385,27 +468,12 @@ def render_second_location_parts(location: str, second_loc_rows: list, color_loo
         img_url = st.session_state.get("part_images_map", {}).get(str(sl_part_num), "")
         ba_name = sl_part_group["BA_part_name"].iloc[0] if "BA_part_name" in sl_part_group.columns else ""
 
-        _has_print = has_pr_or_pat_suffix(str(sl_part_num))
-
         left, right = st.columns([1, 4])
         with left:
             st.markdown(f"##### **{sl_part_num}**")
             if ba_name:
                 st.markdown(f"{ba_name}")
-            if _has_print:
-                img_col_ba, img_col_rb = st.columns(2)
-                with img_col_ba:
-                    if img_url:
-                        st.image(img_url, width=80)
-                    else:
-                        st.text("🚫 No image")
-                with img_col_rb:
-                    render_rb_image_button(str(sl_part_num), f"sl_{location}", _cache_rb_dir(), _current_api_key())
-            else:
-                if img_url:
-                    st.image(img_url, width=100)
-                else:
-                    st.text("🚫 No image")
+            render_part_image(str(sl_part_num), img_url, f"sl_{location}")
         with right:
             header = st.columns([2.5, 1, 2.5])
             header[0].markdown("**Color**")
@@ -441,13 +509,9 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
     import streamlit as st
     from core.infrastructure.session import short_key
     from core.data.colors import render_color_cell
-    from core.parts.images import save_user_uploaded_image
     
     img_url = st.session_state.get("part_images_map", {}).get(str(part_num), "")
     ba_name = part_group["BA_part_name"].iloc[0] if "BA_part_name" in part_group.columns else ""
-    
-    # Determine if this part has a pr/pat suffix (needs RB image option)
-    _has_print = has_pr_or_pat_suffix(str(part_num))
     
     left, right = st.columns([1, 4])
     with left:
@@ -457,55 +521,8 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
         if replacement_parts:
             st.markdown(f"(replace with {replacement_parts})")
 
-        if _has_print:
-            _api_key = _current_api_key()
-            _rb_dir = _cache_rb_dir()
+        render_part_image(part_num, img_url, f"loc_{location}", upload_dir=user_uploaded_images_dir)
 
-            if img_url:
-                # Category 1: Has BA image — show BA + optional RB side by side
-                img_col_ba, img_col_rb = st.columns(2)
-                with img_col_ba:
-                    st.image(img_url, width=80)
-                with img_col_rb:
-                    render_rb_image_button(str(part_num), f"loc_{location}", _rb_dir, _api_key)
-            else:
-                # Category 2: No BA image at all — auto-fetch RB image once per session
-                from core.parts.images import fetch_rb_image_on_demand
-                shown = st.session_state.setdefault("rb_images_shown", {})
-                auto_key = f"auto_{part_num}"
-                if auto_key not in shown:
-                    shown[auto_key] = fetch_rb_image_on_demand(str(part_num), _rb_dir, _api_key)
-                rb_img_path = shown[auto_key]
-                if rb_img_path:
-                    st.image(rb_img_path, width=100, caption="RB image")
-                else:
-                    st.text("🚫 No image")
-        else:
-            if img_url:
-                st.image(img_url, width=100)
-            else:
-                st.text("🚫 No image")
-                upload_key = f"upload_{part_num}_{location}"
-                uploaded_file = st.file_uploader(
-                    "Upload image",
-                    type=["png", "jpg", "jpeg"],
-                    key=upload_key,
-                    label_visibility="collapsed",
-                    help=f"Upload a custom image for part {part_num}"
-                )
-                if uploaded_file is not None:
-                    if save_user_uploaded_image(uploaded_file, str(part_num), user_uploaded_images_dir):
-                        from core.parts.images import _fetch_images_for_parts
-                        from core.infrastructure.paths import safe_filename
-                        _fetch_images_for_parts.clear()
-                        ext = uploaded_file.name.rsplit(".", 1)[-1].lower().replace("jpeg", "jpg")
-                        saved = user_uploaded_images_dir / safe_filename(f"{part_num}.{ext if ext in ('png', 'jpg') else 'png'}")
-                        st.session_state.setdefault("part_images_map", {})[str(part_num)] = str(saved)
-                        st.toast("✅ Image saved")
-                        _rerun_here()
-                    else:
-                        st.error("❌ Failed to save image")
-    
     with right:
         header = st.columns([2.5, 1, 1, 2])
         header[0].markdown("**Color**")

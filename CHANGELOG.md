@@ -63,6 +63,9 @@ Usability, speed and robustness release, based on a full review of the app on St
   wraps and scrolls vertically like on My Parts (also the sets picker).
 * Theme choice was stored per page by Streamlit (different theme after reloading another page).
 * "Solid/Transparent" colour labels were hard to read in dark mode.
+* Parts without image (e.g. printed minifig parts, sticker sheets) now always offer **🔍 Get RB image**
+  (or a hint to save an API key) and a custom image upload; printed parts no longer call the
+  Rebrickable API automatically when a card is opened.
 * Uploading a sets CSV as a parts / wanted list now explains that it belongs on *My Sets*; rejected
   files are listed in a message that stays visible, and the other files are still added.
 
