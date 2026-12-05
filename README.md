@@ -1,211 +1,137 @@
-# Rebrickable Storage - LEGO Parts Finder
+# Rebrickable Storage – LEGO Parts Finder
 
-A web application for LEGO enthusiasts to efficiently manage and locate parts from their collection. Upload your parts and sets, match wanted parts against your inventory, and find exactly where each piece is stored.
+A self-hosted web app for LEGO builders: keep your loose parts organised by storage
+location, and turn the parts list of any MOC or set into a **pickup list grouped by
+storage box** – including what you can take from the sets you own.
 
-Built with Python and Streamlit, using data from [Rebrickable](https://rebrickable.com) and [BrickArchitect](https://brickarchitect.com).
+Built with Python and [Streamlit](https://streamlit.io), using data from
+[Rebrickable](https://rebrickable.com) and [BrickArchitect](https://brickarchitect.com).
 
-## Features
+> Unofficial tool made by LEGO fans for LEGO fans. Not affiliated with the LEGO Group.
 
-- **Multi-user authentication** with session persistence
-- **Parts collection management** with location-based organization
-- **Sets collection management** with automatic inventory retrieval via Rebrickable API
-- **Smart part matching** between wanted lists and your collection or sets
-- **Visual part identification** with images from BrickArchitect
-- **Label generation** for storage containers (LBX and image formats)
-- **PDF pickup list export** for offline part collecting
-- **Progress tracking** to resume work across sessions
-- **Dark/light theme** support
-- **BrickArchitect integration** for part images and labels
+## What it does
 
-## Screenshots
+| Page | What you can do |
+|------|-----------------|
+| **Welcome** | Log in / register; dashboard with your parts lists, sets, inventories and saved pickup lists. |
+| **🏷️ My Parts** | Upload Rebrickable parts lists (with *Location*); BrickArchitect labels, images and part mapping; custom mapping rules and part images; printable labels per location. |
+| **📦 My Sets** | Import sets CSVs or type set numbers; Rebrickable API key; download set inventories (rate-limit safe); searchable, selectable sets table. |
+| **🔍 Find Wanted Parts** | Upload a wanted list → **one click** pickup list by location (exact, similar-mold and other-colour matches); mark parts found; search owned sets for missing parts; export CSV / PDF / missing parts; save, load, rename progress. |
+| **📖 Help** | Step-by-step guide for every feature. |
 
-[Add screenshots here]
+Highlights
 
-## Getting Started
+* Fast, smooth pickup list: location cards are Streamlit *fragments* – editing a found
+  count only refreshes that card; content is only rendered when a card is opened.
+* Works with real-world CSVs: UTF-8/Windows encodings, `;` separators from Excel,
+  `4.0`-style ids, missing *Location* column, duplicates added up.
+* Multi-user: per-user data, shared caches (images, labels, inventories, mapping).
+* Security: bcrypt passwords, login lockout, inactivity timeout, signed cookies,
+  audit log, admin-only changes to shared resources, file validation.
+* Gentle with Rebrickable: ≤ 1 request/s per API key and an immediate stop on HTTP 429.
 
-### Prerequisites
-
-- Python 3.11 or higher
-- pip package manager
-
-### Security Setup (Required for Production)
-
-Before deploying to production or exposing via HTTPS, run the security setup:
+## Quick start (Docker – recommended)
 
 ```bash
-python tools/security/setup_security.py
+mkdir -p /srv/appdata/rebrickable-storage/{user_data,cache,resources}
+cd docker
+cat > .env <<'EOF'
+APP_DATA_LOCATION=/srv/appdata
+COOKIE_SECRET_KEY=<python -c "import secrets; print(secrets.token_urlsafe(32))">
+ADMIN_USERS=you@example.com
+EOF
+docker compose up -d
 ```
 
-This will:
-- Generate a secure cookie secret key
-- Create `.env` file with secure defaults
-- Verify `.gitignore` configuration
-- Set appropriate file permissions
-- Auto-install missing dependencies if needed
+Open `http://localhost:8501`, register an account and follow the *First steps* on the
+Welcome page. The image `dvpfig/rebrickable-storage:latest` is rebuilt for every
+GitHub release; pin a version with e.g. `:0.11.0`. See [docker/README.md](docker/README.md).
 
-**Important:** Never commit the `.env` file or share your `COOKIE_SECRET_KEY`.
+## Run locally (development)
 
-For detailed security information, see [plans/SECURITY_ENHANCEMENTS.md](plans/SECURITY_ENHANCEMENTS.md).
-
-### Option 1: Run Locally
-
-1. Clone the repository:
 ```bash
-git clone https://github.com/yourusername/rebrickable-storage.git
+git clone https://github.com/dvpfig/rebrickable-storage.git
 cd rebrickable-storage
-```
-
-2. Install dependencies:
-```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-3. Run the application:
-```bash
+cp .env.example .env        # set COOKIE_SECRET_KEY, or APP_ENV=development for a generated key
 streamlit run app.py
 ```
 
-4. Open your browser to `http://localhost:8501`
+Requires Python 3.11+.
 
-### Option 2: Self-Host with Docker
+## Typical workflow
 
-For detailed Docker deployment instructions, see [docker/README.md](docker/README.md).
-
-Quick start:
-```bash
-cd docker
-# Edit .env file with your data location
-docker-compose up -d
-```
-
-Access at `http://localhost:8501`
-
-## Usage
-
-### Managing Your Collection
-
-1. **Login** with demo credentials (`demo` / `demo123`) or create a new account
-2. Navigate to **My Collection - Parts** to:
-   - Upload collection CSV files from Rebrickable
-   - Generate printable labels organized by storage location
-3. Navigate to **My Collection - Sets** to:
-   - Upload sets CSV or manually add set numbers
-   - Configure your Rebrickable API key
-   - Retrieve part inventories for your sets
-
-### Finding Wanted Parts
-
-1. Navigate to **Find Wanted Parts**
-2. **Upload wanted parts** CSV from Rebrickable (e.g., from a MOC or set inventory)
-3. **Select collection files or sets** to search through
-4. **Generate pickup list** organized by storage location
-5. **Export pickup list as PDF** for offline use while collecting
-6. **Mark parts as found** while collecting
-7. **Download results** or generate printable labels
-
-## Data Sources
-
-- **Rebrickable**: Part numbers, set inventories, and part data
-- **BrickArchitect**: Part images and label files
+1. **My Parts** – upload your Rebrickable parts lists exported *with locations*.
+   On a new installation an admin runs the BrickArchitect sync once (mapping file,
+   labels, images).
+2. **My Sets** – import your sets, save your Rebrickable API key, retrieve inventories
+   (optional, needed to search inside sets).
+3. **Find Wanted Parts** – upload the parts list of the MOC, click
+   **🚀 Generate pickup list**, open each location and enter what you found.
+4. Search your owned sets for the rest, export a PDF to take to your storage, save progress.
 
 ## Configuration
 
-### Security Configuration
+All settings are environment variables (see [.env.example](.env.example)):
 
-The application uses environment variables for sensitive configuration:
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `COOKIE_SECRET_KEY` | – (required when `APP_ENV=production`) | Signs login cookies; keep stable. |
+| `APP_ENV` | – | `production` enforces `COOKIE_SECRET_KEY`. |
+| `COOKIE_NAME` / `COOKIE_EXPIRY_DAYS` | `rebrickable_storage_cookie` / `30` | Re-login cookie. |
+| `SESSION_TIMEOUT_MINUTES` | `90` | Logout after inactivity. |
+| `MAX_FILE_SIZE_MB` | `1.0` | Upload limit per file. |
+| `ADMIN_USERS` | empty = everyone except `demo` | Comma-separated users allowed to change shared resources. |
+| `CREATE_DEMO_USER` | `true` | Create the public `demo`/`demo123` account on first start. |
+| `MAX_LOGIN_ATTEMPTS` / `LOGIN_LOCKOUT_MINUTES` | `5` / `15` | Brute-force protection. |
+| `RBS_USER_DATA_DIR`, `RBS_CACHE_DIR`, `RBS_RESOURCES_DIR` | `./user_data`, `./cache`, `./resources` | Data folders. |
 
-- `COOKIE_SECRET_KEY` - Secret key for cookie signing (required in production)
-- `SESSION_TIMEOUT_MINUTES` - Session inactivity timeout (default: 90)
-- `MAX_FILE_SIZE_MB` - Maximum file upload size (default: 1.0)
+## Data layout
 
-See `.env.example` for all available options.
+```
+user_data/
+  auth_config.yaml            # users (bcrypt hashes), cookie settings – shared
+  _audit_logs/                # security audit log
+  <username>/
+    collection_parts/*.csv    # your parts lists
+    collection_sets/*.csv     # imported sets files
+    collection_sets.json      # sets metadata + inventory links
+    progress/*.json           # saved pickup lists (incl. wanted list)
+    images_uploaded/          # your custom part images
+    rebrickable_api_key.txt   # your API key (chmod 600)
+cache/                        # shared, can be rebuilt
+  images/ images_rb/ labels/ set_inventories/
+resources/                    # shared reference data
+  base_part_mapping_<date>.xlsx, custom_rb_ba_mapping.csv, colors.csv
+```
 
-### User Data
+## Documentation
 
-User-specific data is stored in `user_data/{username}/`:
-- `collection_parts/` - Collection CSV files
-- `collection_sets/` - Sets CSV files
-- `collection_sets.json` - Sets metadata and inventories
-- `images_uploaded/` - Custom part images
-- `session_data.json` - Session progress
-- `rebrickable_api_key.txt` - Rebrickable API key
-
-Shared user data in `user_data/`:
-- `auth_config.yaml` - User credentials (auto-generated, hashed passwords)
-- `_audit_logs/` - Security audit logs
-
-### Cache
-
-Shared cache in `cache/`:
-- Part images (PNG)
-- Label files (LBX)
-
-### Authentication
-
-User credentials are managed in `user_data/auth_config.yaml` (auto-generated on first run with a demo user).
-
-**Default demo user:**
-- Username: `demo`
-- Password: `demo123`
-
-**Security features:**
-- Passwords are hashed using bcrypt
-- Session timeout after inactivity (default: 90 minutes)
-- Rate limiting (account locked for 15 minutes after 5 failed attempts)
-- Audit logging of authentication events
-- Secure cookie-based session management
-
-**Managing users:**
-- Users can register through the web interface
-- Passwords can be reset by authenticated users
-- Admin can manually edit `user_data/auth_config.yaml` (passwords must be bcrypt hashed)
-
-## Contributing
-
-Contributions are welcome! This is a niche tool built for the LEGO community.
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Submit a pull request
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) – code structure, data flow, caching and design decisions
+* [CHANGELOG.md](CHANGELOG.md) – release notes
+* [docker/README.md](docker/README.md) – self-hosting
+* In the app: **📖 Help** page
 
 ## Troubleshooting
 
-### Images not loading
-- Check internet connection
-- Verify cache directory permissions
-- Try clearing cache and re-downloading
+* **Login does not stick / everybody logged out** – `COOKIE_SECRET_KEY` changed or is missing.
+* **Account locked** – wait `LOGIN_LOCKOUT_MINUTES` (default 15); see `user_data/_audit_logs/`.
+* **"Mapping file missing"** – an admin runs *My Parts → BrickArchitect Sync*, or place a
+  `base_part_mapping_*.xlsx` in `resources/`.
+* **Rebrickable "too many requests"** – wait the time shown; downloaded inventories are kept.
+* **Docker** – `docker compose logs -f`; check `APP_DATA_LOCATION` and folder permissions.
 
-### Authentication issues
-- Delete `user_data/auth_config.yaml` to reset to demo user
-- Check file permissions on `user_data/` directory
-- Review audit logs in `user_data/_audit_logs/audit.log`
-- Verify `.env` file exists and contains `COOKIE_SECRET_KEY`
+## Contributing
 
-### Account locked
-- Wait 15 minutes after 5 failed login attempts
-- Check audit logs for security events
-- Contact administrator if issue persists
-
-### Docker issues
-- Verify `APP_DATA_LOCATION` in `.env` file
-- Check container logs: `docker-compose logs -f`
-- Ensure ports are not already in use
+Issues and pull requests are welcome: fork, create a branch, open a PR.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+GNU General Public License v3.0 – see [LICENSE](LICENSE).
 
 ## Acknowledgments
 
-- [Rebrickable](https://rebrickable.com) for comprehensive LEGO part data
-- [BrickArchitect](https://brickarchitect.com) for part images and labels
-- The LEGO community for inspiration and feedback
-
-## Support
-
-For issues, questions, or feature requests, please open an issue on GitHub.
-
----
-
-**Note**: This is an unofficial tool created by LEGO enthusiasts for LEGO enthusiasts. Not affiliated with the LEGO Group.
+[Rebrickable](https://rebrickable.com) for part, colour and set data ·
+[BrickArchitect](https://brickarchitect.com) for part images and labels ·
+the LEGO community for ideas and feedback.

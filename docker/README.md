@@ -1,97 +1,79 @@
-# Self-Hosting Rebrickable Storage with Docker
+# Self-hosting Rebrickable Storage with Docker
 
-This guide explains how to self-host the Rebrickable Storage application using Docker Compose.
+The image `dvpfig/rebrickable-storage` is built by GitHub Actions for every published
+release: `:latest` always points to the newest release, `:<version>` (e.g. `:0.11.0`)
+pins one.
 
-## Prerequisites
+## 1. Data folders
 
-- Docker Engine installed
-- Docker Compose installed
-
-## Quick Start
-
-1. Create a directory for your application data:
 ```bash
-mkdir -p /path/to/your/data/rebrickable-storage/{user_data,cache,resources}
+mkdir -p /srv/appdata/rebrickable-storage/{user_data,cache,resources}
 ```
 
-2. Create a `.env` file in the same directory as `docker-compose.yml`:
+| Folder | Content | Backup? |
+|--------|---------|---------|
+| `user_data/` | accounts (`auth_config.yaml`), audit log, per-user parts lists, sets, progress, API keys, custom images | **yes** |
+| `resources/` | BrickArchitect mapping file, custom mapping rules, colours | yes (small) |
+| `cache/` | images, labels, set inventories – rebuilt on demand | optional |
+
+## 2. `.env` next to `docker-compose.yml`
+
+```env
+APP_DATA_LOCATION=/srv/appdata
+# python -c "import secrets; print(secrets.token_urlsafe(32))"
+COOKIE_SECRET_KEY=change-me
+# users allowed to change shared resources (comma separated)
+ADMIN_USERS=you@example.com
+# optional
+#CREATE_DEMO_USER=false
+#SESSION_TIMEOUT_MINUTES=90
+#MAX_FILE_SIZE_MB=1.0
+#MAX_LOGIN_ATTEMPTS=5
+#LOGIN_LOCKOUT_MINUTES=15
+```
+
+`COOKIE_SECRET_KEY` is required (the container runs with `APP_ENV=production`). Keep it
+stable – changing it logs every user out.
+
+## 3. Start / update
+
 ```bash
 cd docker
-nano .env
+docker compose up -d                          # start
+docker compose pull && docker compose up -d   # update to the newest release
+docker compose logs -f                        # logs
 ```
 
-3. Add the following environment variables to `.env`:
-```env
-# Required: Base path for application data
-APP_DATA_LOCATION=/path/to/your/data
+The app listens on port 8501 (`http://<host>:8501`). To use another port, change
+`ports:` to e.g. `"8080:8501"`. For internet access put it behind a reverse proxy with
+HTTPS and websocket support (Streamlit uses `/_stcore/stream`).
 
-# Optional: User and group IDs (uncomment if needed)
-#PUID=1000
-#PGID=1000
+The container has a health check on `/_stcore/health`.
 
-# Optional: Timezone (uncomment if needed)
-#TZ=America/New_York
-```
+## 4. First start
 
-4. Start the application:
-```bash
-docker-compose up -d
-```
+* A `demo` / `demo123` account is created unless `CREATE_DEMO_USER=false`.
+  On a public server, disable it or remove the user from `user_data/auth_config.yaml`.
+* Register your own account and add it to `ADMIN_USERS`.
+* As admin, open **My Parts → BrickArchitect Sync** and run Step 1 and Step 2 once to
+  create the mapping file (or copy an existing `base_part_mapping_*.xlsx` to `resources/`).
 
-5. Access the application at `http://localhost:8501`
+## 5. Upgrading from 0.10
 
-## Environment Variables
+* New optional settings: `ADMIN_USERS`, `CREATE_DEMO_USER`, `MAX_LOGIN_ATTEMPTS`,
+  `LOGIN_LOCKOUT_MINUTES`. **Set `ADMIN_USERS`**, otherwise every user except `demo` can
+  change the shared resources.
+* The new `docker-compose.yml` runs with `APP_ENV=production` and **requires
+  `COOKIE_SECRET_KEY` in `.env`** – `docker compose up` refuses to start without it.
+  (With the old compose file the app still starts: it generates a random cookie key and
+  stores it in `auth_config.yaml`.)
+* Installations that used the old built-in default cookie key get a new random key, so
+  every user has to log in once more after the update.
+* No data migration is needed; existing users, lists, sets and progress files keep working.
 
-### Required Variables
+## 6. Publishing a release (maintainers)
 
-- `APP_DATA_LOCATION`: Base directory path where application data will be stored
-  - Example: `/home/user/appdata` or `C:\AppData` (Windows)
-  - The application will create subdirectories: `rebrickable-storage/user_data`, `rebrickable-storage/cache`, and `rebrickable-storage/resources`
-
-### Optional Variables
-
-- `PUID`: User ID for file permissions (default: container default)
-- `PGID`: Group ID for file permissions (default: container default)
-- `TZ`: Timezone for the container (default: UTC)
-  - Examples: `America/New_York`, `Europe/London`, `Asia/Tokyo`
-
-## Directory Structure
-
-After setup, your data directory will look like this:
-
-```
-/path/to/your/data/
-└── rebrickable-storage/
-    ├── user_data/     # User data and session files
-    ├── cache/         # Cached images and labels
-    └── resources/     # Shared resources (colors.csv, part mappings, custom mappings)
-```
-
-## Configuration Examples
-
-### Linux/macOS Example
-
-`.env` file:
-```env
-APP_DATA_LOCATION=/home/username/docker-data
-PUID=1000
-PGID=1000
-TZ=America/Los_Angeles
-```
-
-## Port Configuration
-
-By default, the application runs on port `8501`. To change this, edit the `ports` section in `docker-compose.yml`:
-
-```yaml
-ports:
-  - "8080:8501"  # Access via http://localhost:8080
-```
-
-## Default Credentials
-
-The application includes a demo account:
-- Username: `demo`
-- Password: `demo123`
-
-You can create additional users through the registration interface or by editing the `user_data/auth_config.yaml` file in the data directory.
+1. Bump `APP_VERSION` in `core/version.py` and add a `CHANGELOG.md` entry.
+2. Push, then publish a GitHub release with tag `vX.Y.Z`.
+3. The workflow builds and pushes `dvpfig/rebrickable-storage:latest` and `:X.Y.Z`.
+4. On the server: `docker compose pull && docker compose up -d`.

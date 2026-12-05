@@ -1,0 +1,77 @@
+# Changelog
+
+## v0.11.0 – 2026-12
+
+Usability, speed and robustness release, based on a full review of the app on Streamlit 1.68.
+
+### New
+* **One-click pickup list** – "🚀 Generate pickup list" runs the image precompute (only when the
+  collection changed) and the matching together, with progress in a status box.
+* **Faster location cards** – each card is a fragment: changing a found count refreshes only that
+  card, content is rendered only when opened, and cards stay open while their status changes.
+* **Welcome dashboard** – parts lists, sets, inventories and saved pickup lists at a glance,
+  first-steps hint and links to the pages.
+* **Wanted list stays loaded** when switching pages; saved progress now also stores the wanted
+  list, so loading it restores everything.
+* **Saved progress** in the sidebar: save under a name, load / rename / delete (with confirmation).
+* **Sets table** with search, source filter, multi-row selection and bulk delete; manual entry of
+  several set numbers at once (`75083` → `75083-1`); several sets CSVs per import.
+* **Set search** with a multiselect ("Select all", add a source group), found counters capped to
+  what each set provides, sets quantity and spare parts honoured.
+* **Shared inventory cache is linked instantly** – sets already downloaded on the server need no
+  API call.
+* **Collection metrics** on My Parts (lists, pieces, locations, lines without location).
+* **Admin role** (`ADMIN_USERS`) for changes to shared resources (colours, mapping sync, custom
+  mapping rules).
+* **New Help page** and documentation (README, docs/ARCHITECTURE.md, docker/README.md).
+* Version shown in the footer.
+
+### Rebrickable API
+* At most **1 request per second per API key**, shared by all sessions.
+* **Stop at the first HTTP 429** (bulk inventory download), wait for `Retry-After`, show the
+  remaining time; downloaded inventories are kept.
+* Error messages no longer include raw API responses.
+
+### Fixes
+* Deep links and page refresh (e.g. `/Find_Wanted_Parts`) no longer jump back to Welcome.
+* First page load after a server restart no longer runs a page without the app shell
+  (`pages/` → `app_pages/`).
+* Login is remembered again after a page reload (re-login cookie was dropped by a rerun).
+* Login lockout now really locks for `LOGIN_LOCKOUT_MINUTES` and releases afterwards; failed
+  attempts are persisted.
+* Concurrent sessions no longer overwrite each other's user registrations (shared, locked,
+  atomic auth config).
+* One user's data can no longer remain visible in the session after logout and another login.
+* Collection part list cache was shared between users (non-hashed cache argument).
+* Crash when uploading a custom image from the pickup list; broken import in custom image upload.
+* `ImportError` (`merge_set_results`) in `core.state`.
+* Upload of wanted lists failed with an in-memory file error in the cache.
+* Save progress ignored the typed name; rename crashed.
+* Matching: repeated collection lines for the same part/colour/location are added up into one
+  row, "other colour" rows no longer repeat locations already listed for similar parts, ids like
+  `4.0` are matched, quantities no longer shown as `5.0` in the CSV export.
+* CSV reading: UTF-8 BOM / Windows encodings, `;` separator, blank cells, missing Location column.
+* Set search quantities were per part instead of per part+colour; owned set quantity and
+  "includes spares" ignored.
+* Deleting sets deleted the shared inventory cache for all users.
+* Corrupt sets metadata was silently overwritten (now kept as `.corrupt-<timestamp>`).
+* Double page titles, stray characters and duplicated texts on Welcome.
+* Upload limit shown as 5 MB while the app accepted 1 MB.
+
+### Security
+* Random per-installation cookie key replaces the hard-coded default (users log in once more).
+* `CREATE_DEMO_USER` to disable the public demo account; demo hint shown only if it exists.
+* Unsafe `eval`-based session loading removed; uploaded file names sanitised; set numbers
+  validated before use in paths; API key files chmod 600.
+* `client.showErrorDetails = "none"`, usage statistics off, minimal toolbar.
+
+### Performance
+* Matching rewritten with dictionary lookups (≈3× faster on large collections).
+* Mapping data cached per file modification time; no global cache clears (targeted invalidation).
+* Exports (CSV, custom images ZIP) are built only when downloaded.
+
+### Deployment
+* Dockerfile: health check, volumes, smaller build context (`.dockerignore`).
+* docker-compose: `APP_ENV=production`, required `COOKIE_SECRET_KEY`, new settings.
+* GitHub workflow tags the image with `latest` and the release version.
+* Dependencies pinned to tested ranges (Streamlit ≥ 1.68, streamlit-authenticator 0.4.2).
