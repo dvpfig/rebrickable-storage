@@ -1,0 +1,17 @@
+# Tooling configuration only (the app itself is run with `streamlit run app.py`,
+# dependencies live in requirements.txt / requirements-dev.txt).
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+exclude = [".venv", "user_data", "cache", "resources"]
+
+[tool.ruff.lint]
+# Start strict on correctness (syntax, undefined names, unused imports) and
+# lenient on style: the existing codebase was not written to a formatter.
+# Tighten this list over time instead of reformatting everything at once.
+select = ["E9", "F"]

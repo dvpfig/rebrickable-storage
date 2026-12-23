@@ -9,7 +9,6 @@ import os
 import requests
 from pathlib import Path
 import openpyxl
-from urllib.parse import urlparse
 
 
 def download_ba_images(mapping_path: Path, cache_images_dir: Path, timeout: int = 10, progress_callback=None, stop_flag_callback=None, stats_callback=None, filter_mode: str = "all", collection_parts: set = None):
@@ -165,9 +164,9 @@ def download_ba_images(mapping_path: Path, cache_images_dir: Path, timeout: int 
     
     # Summary
     if stats["stopped"]:
-        log(f"⏹️ Download stopped!", "warning")
+        log("⏹️ Download stopped!", "warning")
     else:
-        log(f"🎉 Download complete!", "success")
+        log("🎉 Download complete!", "success")
     
     return stats
 

@@ -205,7 +205,7 @@ def load_ba_part_names(mapping_path):
         wb.close()
         return rb_to_ba_name
     
-    except Exception as e:
+    except Exception:
         return {}
 
 @st.cache_data(show_spinner=False, max_entries=8)
@@ -233,7 +233,7 @@ def _load_ba_mapping_data(mapping_path_str, custom_mapping_path_str=None, mappin
             try:
                 custom_df = load_custom_mapping_csv(custom_mapping_path)
                 custom_mapping = build_custom_mapping_dict(custom_df)
-            except Exception as e:
+            except Exception:
                 pass  # Will fall back to empty custom mapping
 
     return excel_mapping, custom_mapping
@@ -400,7 +400,7 @@ def build_ba_to_rb_mapping(mapping_path):
         wb.close()
         return ba_to_rb
 
-    except Exception as e:
+    except Exception:
         return {}
 
 

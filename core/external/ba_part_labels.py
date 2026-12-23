@@ -163,9 +163,9 @@ def download_ba_labels(mapping_path: Path, cache_labels_dir: Path, timeout: int 
     
     # Summary
     if stats["stopped"]:
-        log(f"⏹️ Download stopped!", "warning")
+        log("⏹️ Download stopped!", "warning")
     else:
-        log(f"🎉 Download complete!", "success")
+        log("🎉 Download complete!", "success")
     
     return stats
 
