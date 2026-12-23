@@ -1,12 +1,10 @@
 # core/images.py
 import streamlit as st
-import re
 import pandas as pd
 import requests
 from io import BytesIO
 from pathlib import Path
 from streamlit import cache_data
-import streamlit as st
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Set, Optional
 import logging
@@ -925,7 +923,7 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
     _RB_ON_DEMAND_MISSES[rb_part_num] = time.time()
 
     try:
-        from core.external.rebrickable_api import RebrickableAPI, APIError, RateLimitError
+        from core.external.rebrickable_api import RebrickableAPI
 
         api_client = RebrickableAPI(api_key)
         part_info = api_client.get_part_info(rb_part_num)

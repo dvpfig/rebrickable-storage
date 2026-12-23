@@ -111,7 +111,6 @@ class SetsManager:
             
             # Normalize column names (strip whitespace and convert to lowercase for matching)
             df.columns = df.columns.str.strip()
-            column_map = {col: col for col in df.columns}
             column_map_lower = {col.lower(): col for col in df.columns}
             
             # Define required columns with their variations
