@@ -25,6 +25,19 @@ def safe_filename(name: str, default: str = "upload.csv") -> str:
     return base[:120] or default
 
 
+def file_mtime_ns(path) -> int:
+    """Modification time for cache keys: 0 when the file does not exist.
+
+    Path-keyed caches never notice a file being replaced in place (admin
+    sync rewriting the mapping, colours re-download); including the mtime
+    in the key makes the new content visible without a restart.
+    """
+    try:
+        return Path(path).stat().st_mtime_ns if path else 0
+    except OSError:
+        return 0
+
+
 def contained_path(base: Path, *parts: str):
     """Join ``parts`` under ``base``, or return None if the result escapes.
 

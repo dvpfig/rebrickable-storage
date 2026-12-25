@@ -20,7 +20,7 @@ import streamlit as st
 
 from core.state.progress import allocated_wanted, render_summary_table
 from core.state.progress_manager import ProgressManager
-from core.infrastructure.paths import init_paths, safe_filename
+from core.infrastructure.paths import file_mtime_ns, init_paths, safe_filename
 from core.infrastructure.session import short_key, found_input_key
 from core.parts.mapping import load_ba_mapping, build_rb_to_similar_parts_mapping, load_ba_part_names
 from core.data.stickers import load_sticker_parts
@@ -412,8 +412,17 @@ search_mode = st.segmented_control(
 ) or "A"
 
 
+def _reference_data_stamp():
+    """Mapping/custom-mapping/colours versions: an admin sync or colours
+    re-download must invalidate precomputed images and the merged list."""
+    return ":".join(str(file_mtime_ns(p)) for p in (
+        paths.mapping_path, custom_mapping_path, paths.colors_path))
+
+
 def _collection_hash():
     h = hashlib.md5()
+    h.update(_reference_data_stamp().encode())
+    h.update(b"api-key" if api_key else b"no-api-key")
     for f in collection_file_paths:
         if isinstance(f, Path):
             stat = f.stat()
@@ -664,6 +673,7 @@ if search_mode == "A":
             src_hash = hashlib.md5(
                 pd.util.hash_pandas_object(wanted).values.tobytes()
                 + pd.util.hash_pandas_object(collection).values.tobytes()
+                + _reference_data_stamp().encode()
             ).hexdigest()
             if st.session_state.get("merged_df") is None or st.session_state.get("merged_source_hash") != src_hash:
                 with st.spinner("Matching wanted parts with your collection..."):
