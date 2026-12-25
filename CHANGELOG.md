@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+* **Progress counts and quantity validation.** Over-finding one line in owned
+  sets could mask another line that was entirely missing (progress showed
+  complete); found counts are now capped per part/colour line, and location
+  totals in the summary, PDF and location cards allocate each wanted line
+  across its locations instead of repeating the full quantity per location.
+  Quantities in uploaded CSVs are validated: fractions, negatives and
+  non-numeric values are rejected with the offending values named instead of
+  being silently coerced, and zero-quantity rows no longer corrupt matching.
 * **Path containment.** Part numbers from uploaded CSVs, progress file names
   and label-zip entry names can no longer escape their directory (a crafted
   part number could previously read another user's uploaded image, a crafted
