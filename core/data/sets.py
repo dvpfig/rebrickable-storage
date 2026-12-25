@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import pandas as pd
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -56,6 +57,20 @@ def _atomic_write_json(path: Path, data) -> None:
         except OSError:
             pass
         raise
+
+
+# One lock per metadata file, shared by every SetsManager instance in the
+# process (each browser session builds its own manager). All
+# read-modify-write cycles on collection_sets.json go through it, so two
+# sessions of the same user cannot overwrite each other's changes.
+_METADATA_LOCKS: Dict[str, threading.RLock] = {}
+_METADATA_LOCKS_GUARD = threading.Lock()
+
+
+def _metadata_lock(path: Path) -> threading.RLock:
+    key = str(path.resolve())
+    with _METADATA_LOCKS_GUARD:
+        return _METADATA_LOCKS.setdefault(key, threading.RLock())
 
 
 class SetsManager:
@@ -200,6 +215,42 @@ class SetsManager:
             return value.lower() in ('true', 'yes', '1', 't', 'y')
         return bool(value)
 
+    @property
+    def _lock(self) -> threading.RLock:
+        return _metadata_lock(self.sets_metadata_file)
+
+    def update_sets(self, mutator):
+        """Load, mutate and save the sets list as one locked step.
+
+        ``mutator(sets)`` edits the list in place and may return a result.
+        Use this instead of load/save pairs: a list loaded earlier may be
+        stale by the time it is saved (another session, or a long inventory
+        fetch in between), and saving it would silently drop newer changes.
+        """
+        with self._lock:
+            sets = self.load_sets_metadata()
+            result = mutator(sets)
+            self.save_sets_metadata(sets)
+            return result
+
+    def add_sets(self, new_sets: List[Dict]) -> Tuple[int, int]:
+        """Add sets that are not already in the collection (locked).
+
+        Returns (added, skipped_duplicates).
+        """
+        def _add(sets):
+            existing = {s["set_number"] for s in sets}
+            added = skipped = 0
+            for s in new_sets:
+                if s["set_number"] in existing:
+                    skipped += 1
+                    continue
+                existing.add(s["set_number"])
+                sets.append(s)
+                added += 1
+            return added, skipped
+        return self.update_sets(_add)
+
     def save_sets_metadata(self, sets: List[Dict]) -> None:
         """
         Save sets metadata to collection_sets.json.
@@ -213,7 +264,8 @@ class SetsManager:
             "last_updated": datetime.now().isoformat()
         }
         
-        _atomic_write_json(self.sets_metadata_file, metadata)
+        with self._lock:
+            _atomic_write_json(self.sets_metadata_file, metadata)
     
     def load_sets_metadata(self) -> List[Dict]:
         """
@@ -240,8 +292,8 @@ class SetsManager:
             except OSError:
                 pass
             return []
-        except OSError:
-            return []
+        # OSError (permissions, transient IO) propagates: returning [] here
+        # made the next save wipe the whole collection.
 
     def _inventory_file(self, set_number: str) -> Path:
         """Path of the shared cached inventory for ``set_number`` (validated)."""
@@ -263,12 +315,7 @@ class SetsManager:
             ValueError: If set number is invalid or duplicate
         """
         set_number = normalize_set_number(set_number)
-        
-        # Check for duplicates
-        existing_sets = self.load_sets_metadata()
-        if any(s["set_number"] == set_number for s in existing_sets):
-            raise ValueError(f"Set {set_number} is already in your collection")
-        
+
         # Create set metadata
         set_data = {
             "set_number": set_number,
@@ -283,10 +330,11 @@ class SetsManager:
             "part_count": 0
         }
         
-        # Add to existing sets and save
-        existing_sets.append(set_data)
-        self.save_sets_metadata(existing_sets)
-        
+        def _add(sets):
+            if any(s["set_number"] == set_number for s in sets):
+                raise ValueError(f"Set {set_number} is already in your collection")
+            sets.append(set_data)
+        self.update_sets(_add)
         return set_data
     
     def delete_set(self, set_number: str) -> None:
@@ -299,14 +347,8 @@ class SetsManager:
         Args:
             set_number: Set number to delete
         """
-        # Load existing sets
-        sets = self.load_sets_metadata()
-        
-        # Filter out the set to delete
-        updated_sets = [s for s in sets if s["set_number"] != set_number]
-        
-        # Save updated metadata
-        self.save_sets_metadata(updated_sets)
+        self.update_sets(lambda sets: sets.__setitem__(
+            slice(None), [s for s in sets if s["set_number"] != set_number]))
     
     def delete_source_group(self, source_name: str) -> None:
         """
@@ -315,14 +357,9 @@ class SetsManager:
         Args:
             source_name: Name of the source CSV to delete
         """
-        # Load existing sets
-        sets = self.load_sets_metadata()
-        
-        # Filter out sets from this source (shared inventory cache is kept)
-        updated_sets = [s for s in sets if s["source_csv"] != source_name]
-        
-        # Save updated metadata
-        self.save_sets_metadata(updated_sets)
+        # Shared inventory cache is kept
+        self.update_sets(lambda sets: sets.__setitem__(
+            slice(None), [s for s in sets if s["source_csv"] != source_name]))
     
     def get_sets_by_source(self) -> Dict[str, List[Dict]]:
         """
@@ -386,12 +423,17 @@ class SetsManager:
         inventory = self._get_inventory(set_number, api_client)
         if inventory is None:
             return None
-        sets = self.load_sets_metadata()
-        for set_data in sets:
-            if set_data["set_number"] == set_number:
-                self._apply_inventory_to_metadata(set_data, inventory)
-        self.save_sets_metadata(sets)
+        self._apply_inventory_locked(set_number, inventory)
         return inventory
+
+    def _apply_inventory_locked(self, set_number: str, inventory: Dict) -> None:
+        """Record a fetched inventory in the metadata, merging with the
+        current file content instead of a possibly stale in-memory list."""
+        def _apply(sets):
+            for set_data in sets:
+                if set_data["set_number"] == set_number:
+                    self._apply_inventory_to_metadata(set_data, inventory)
+        self.update_sets(_apply)
 
     def link_cached_inventories(self) -> int:
         """
@@ -401,18 +443,17 @@ class SetsManager:
         Returns:
             Number of sets that were linked.
         """
-        sets = self.load_sets_metadata()
-        linked = 0
-        for set_data in sets:
-            if set_data.get("inventory_fetched"):
-                continue
-            inventory = self.load_inventory(set_data["set_number"])
-            if inventory is not None:
-                self._apply_inventory_to_metadata(set_data, inventory)
-                linked += 1
-        if linked:
-            self.save_sets_metadata(sets)
-        return linked
+        def _link(sets):
+            linked = 0
+            for set_data in sets:
+                if set_data.get("inventory_fetched"):
+                    continue
+                inventory = self.load_inventory(set_data["set_number"])
+                if inventory is not None:
+                    self._apply_inventory_to_metadata(set_data, inventory)
+                    linked += 1
+            return linked
+        return self.update_sets(_link)
 
     def fetch_all_inventories(self, api_client: Optional[RebrickableAPI],
                              progress_callback=None, only=None) -> Dict:
@@ -467,13 +508,19 @@ class SetsManager:
                 inventory = self._get_inventory(set_number, api_client)
                 if inventory is None:
                     stats["not_cached"] += 1
-                    set_data["inventory_fetched"] = False
+                    def _unlink(sets, n=set_number):
+                        for sd in sets:
+                            if sd["set_number"] == n:
+                                sd["inventory_fetched"] = False
+                    self.update_sets(_unlink)
                     if progress_callback:
                         progress_callback(idx + 1, len(todo), set_number, "not cached (no API key)")
                     continue
 
-                self._apply_inventory_to_metadata(set_data, inventory)
-                self.save_sets_metadata(sets)
+                # Merge into the current file: the fetch above can take
+                # ~1s per set, and another session may have edited the
+                # collection meanwhile - saving the stale list would drop it.
+                self._apply_inventory_locked(set_number, inventory)
                 stats["successful"] += 1
                 if was_cached:
                     stats["from_cache"] += 1
@@ -506,7 +553,6 @@ class SetsManager:
                 if progress_callback:
                     progress_callback(idx + 1, len(todo), set_number, f"error: {str(e)}")
 
-        self.save_sets_metadata(sets)
         return stats
 
     def load_inventory(self, set_number: str) -> Optional[Dict]:

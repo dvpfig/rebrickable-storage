@@ -21,7 +21,7 @@ import streamlit as st
 from core.state.progress import render_summary_table
 from core.state.progress_manager import ProgressManager
 from core.infrastructure.paths import init_paths, show_missing_mapping_error, safe_filename
-from core.infrastructure.session import short_key
+from core.infrastructure.session import short_key, found_input_key
 from core.parts.mapping import load_ba_mapping, build_rb_to_similar_parts_mapping, load_ba_part_names
 from core.data.stickers import load_sticker_parts
 from core.data.preprocess import load_wanted_files, load_collection_files, merge_wanted_collection, NOT_FOUND, NamedBytes
@@ -71,8 +71,15 @@ def wanted_file_objects():
     return files
 
 
+def _bump_pickup_generation():
+    st.session_state["pickup_generation"] = st.session_state.get("pickup_generation", 0) + 1
+
+
 def reset_pickup_state():
     """Forget the generated pickup list (wanted files or collection changed)."""
+    _bump_pickup_generation()
+    st.session_state["found_counts"] = {}
+    st.session_state["set_found_counts"] = {}
     st.session_state["start_processing"] = False
     st.session_state["_session_restored_from_progress"] = False
     st.session_state["_progress_choice_made"] = False
@@ -97,6 +104,10 @@ def wanted_store_texts():
 
 
 def apply_loaded_progress(loaded, filename):
+    _bump_pickup_generation()
+    for key in ("pdf_pickup_bytes", "set_search_results", "set_search_results_b",
+                "rb_images_shown", "progress_default_name"):
+        st.session_state.pop(key, None)
     st.session_state["found_counts"] = loaded.get("found_counts", {})
     st.session_state["set_found_counts"] = loaded.get("set_found_counts", {})
     st.session_state["current_progress_filename"] = filename
@@ -429,7 +440,8 @@ def _sync_found_from_widgets(loc_df):
     """Copy number_input values into found_counts before computing statuses."""
     found = st.session_state.setdefault("found_counts", {})
     for row_idx, row in loc_df.iterrows():
-        wk = short_key("found_input", row["Part"], row["Color"], row["Location"], row_idx)
+        wk = found_input_key(st.session_state.get("pickup_generation", 0),
+                             row["Part"], row["Color"], row["Location"], row_idx)
         if wk in st.session_state:
             found[(str(row["Part"]), str(row["Color"]), str(row["Location"]))] = int(st.session_state[wk] or 0)
 
@@ -603,6 +615,7 @@ if search_mode == "A":
                     choice = st.radio("Continue a saved progress or start fresh?", options=options, key="progress_choice_radio")
                     if st.button("✅ Continue", key="progress_choice_confirm", type="primary"):
                         if choice == options[0]:
+                            _bump_pickup_generation()
                             st.session_state["found_counts"] = {}
                             st.session_state["set_found_counts"] = {}
                             st.session_state["current_progress_filename"] = None

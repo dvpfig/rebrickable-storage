@@ -373,7 +373,7 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
                     cols[1].markdown(f"{qty_missing}")
                     cols[2].markdown(available_display)
 
-                    widget_key = short_key("set_found", part_num, color_name, set_key)
+                    widget_key = short_key("set_found", st.session_state.get("pickup_generation", 0), part_num, color_name, set_key)
                     max_allowed = max(max_found, 1)
                     current_found = min(int(current_found), max_allowed)
                     if widget_key in st.session_state and st.session_state[widget_key] > max_allowed:
@@ -509,7 +509,6 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
         user_uploaded_images_dir: Path to user's uploaded images directory
     """
     import streamlit as st
-    from core.infrastructure.session import short_key
     from core.data.colors import render_color_cell
     
     img_url = st.session_state.get("part_images_map", {}).get(str(part_num), "")
@@ -566,7 +565,9 @@ def render_part_detail(part_num, part_group, location: str, alternative_colors: 
                     available_display = f"⚠️ {qty_have}"
             cols[2].markdown(available_display)
 
-            widget_key = short_key("found_input", row["Part"], row["Color"], row["Location"], row_idx)
+            from core.infrastructure.session import found_input_key
+            widget_key = found_input_key(st.session_state.get("pickup_generation", 0),
+                                         row["Part"], row["Color"], row["Location"], row_idx)
             # Clamp any pre-set widget value to max_value to avoid StreamlitValueAboveMaxError
             if widget_key in st.session_state and st.session_state[widget_key] > qty_wanted:
                 st.session_state[widget_key] = qty_wanted
@@ -636,7 +637,7 @@ def _mark_all_found(loc_group, short_key_fn) -> None:
         k = (str(r["Part"]), str(r["Color"]), str(r["Location"]))
         qty = int(r["Quantity_wanted"])
         st.session_state["found_counts"][k] = qty
-        wk = short_key_fn("found_input", r["Part"], r["Color"], r["Location"], row_idx)
+        wk = short_key_fn("found_input", st.session_state.get("pickup_generation", 0), r["Part"], r["Color"], r["Location"], row_idx)
         st.session_state[wk] = qty
 
 
@@ -646,7 +647,7 @@ def _clear_all_found(loc_group, short_key_fn) -> None:
     for row_idx, r in loc_group.iterrows():
         k = (str(r["Part"]), str(r["Color"]), str(r["Location"]))
         st.session_state.get("found_counts", {}).pop(k, None)
-        wk = short_key_fn("found_input", r["Part"], r["Color"], r["Location"], row_idx)
+        wk = short_key_fn("found_input", st.session_state.get("pickup_generation", 0), r["Part"], r["Color"], r["Location"], row_idx)
         st.session_state[wk] = 0
 
 

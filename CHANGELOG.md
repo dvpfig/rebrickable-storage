@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+* **Found counts no longer carry into a new wanted list.** Uploading/clearing a
+  wanted list, changing the spare/sticker options, loading saved progress or
+  starting from zero now resets the found counts and scopes the count inputs
+  to the new list, so stale values cannot reappear as already-found parts.
+* **Sets metadata can no longer be silently lost.** All changes to
+  `collection_sets.json` are locked read-modify-write steps shared across
+  sessions, a long inventory fetch merges its results instead of saving a
+  stale list over newer edits, and a read error is reported instead of being
+  treated as an empty collection that the next save would make permanent.
+
 ### Security (breaking defaults - check your configuration)
 * **Admins:** empty `ADMIN_USERS` now means *nobody* is an admin (previously every
   registered user except `demo`). Set `ADMIN_USERS` to your username to keep
