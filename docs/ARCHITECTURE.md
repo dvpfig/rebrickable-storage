@@ -104,9 +104,11 @@ the page without `app.py`.
   config and an `RLock` for the whole process. All sessions mutate the same dict and
   save it atomically (temp file + `os.replace`, chmod 600). Before, every session kept its
   own copy and the last writer won.
-* **Cookie key:** `COOKIE_SECRET_KEY` (required with `APP_ENV=production`); otherwise a
-  random key is generated once and stored in the config (the old hard-coded default is
-  replaced automatically).
+* **Cookie key:** `COOKIE_SECRET_KEY` (required with `APP_ENV=production`, at least 32
+  characters; known placeholder values from the example files are always rejected, since
+  a known key allows forging login cookies). The environment key is never copied into
+  the config file. Without it (development) a random key is generated once and stored
+  in the config (the old hard-coded default is replaced automatically).
 * **Login form** (`render_login_form`): counts failed attempts per user, locks the account
   for `LOGIN_LOCKOUT_MINUTES` after `MAX_LOGIN_ATTEMPTS`, and releases it afterwards
   (`_refresh_lockouts`). streamlit-authenticator itself never resets the counter.
@@ -116,11 +118,11 @@ the page without `app.py`.
 * **Timeout:** `SESSION_TIMEOUT_MINUTES` of inactivity → logout with a message.
 * **Isolation:** `bind_session_to_user()` drops all data keys when the username of a
   browser session changes.
-* **Admins:** `is_admin(username)` – users listed in `ADMIN_USERS`; if unset, everyone
-  except `demo`. Admin-only: colours refresh, BrickArchitect mapping sync, custom mapping
-  replace/save/reset.
-* **Demo account:** created on first start unless `CREATE_DEMO_USER=false`; the Welcome
-  hint is shown only when the account exists.
+* **Admins:** `is_admin(username)` – only users listed in `ADMIN_USERS`; if unset,
+  nobody, and `demo` is never an admin. Admin-only: colours refresh, BrickArchitect
+  mapping sync, custom mapping replace/save/reset.
+* **Demo account:** opt-in via `CREATE_DEMO_USER=true`; the Welcome hint is shown only
+  when the account exists. Registration can be closed with `ALLOW_REGISTRATION=false`.
 
 ---
 

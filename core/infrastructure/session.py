@@ -40,16 +40,18 @@ def is_admin(username) -> bool:
     Whether ``username`` may change resources shared by all users
     (BrickArchitect mapping database, custom mapping rules, colors database).
 
-    Set ``ADMIN_USERS`` to a comma separated list of usernames to restrict
-    these actions. When it is not set every registered user except the
-    public ``demo`` account is allowed (previous behaviour).
+    Set ``ADMIN_USERS`` to a comma separated list of usernames to allow
+    these actions. When it is not set nobody is an admin (secure default:
+    a fresh install exposed to a network must not hand shared-resource
+    control to whoever registers first). The public ``demo`` account is
+    never an admin, even if listed.
     """
-    if not username:
+    if not username or username.lower() == "demo":
         return False
     admins = os.getenv("ADMIN_USERS", "").strip()
-    if admins:
-        return username.lower() in {a.strip().lower() for a in admins.split(",") if a.strip()}
-    return username.lower() != "demo"
+    if not admins:
+        return False
+    return username.lower() in {a.strip().lower() for a in admins.split(",") if a.strip()}
 
 
 def ensure_session_state_keys():

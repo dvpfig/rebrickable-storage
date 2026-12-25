@@ -78,13 +78,14 @@ All settings are environment variables (see [.env.example](.env.example)):
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `COOKIE_SECRET_KEY` | – (required when `APP_ENV=production`) | Signs login cookies; keep stable. |
+| `COOKIE_SECRET_KEY` | – (required when `APP_ENV=production`) | Signs login cookies; keep stable. Placeholder values and keys under 32 characters are rejected in production. |
 | `APP_ENV` | – | `production` enforces `COOKIE_SECRET_KEY`. |
 | `COOKIE_NAME` / `COOKIE_EXPIRY_DAYS` | `rebrickable_storage_cookie` / `30` | Re-login cookie. |
 | `SESSION_TIMEOUT_MINUTES` | `90` | Logout after inactivity. |
 | `MAX_FILE_SIZE_MB` | `1.0` | Upload limit per file. |
-| `ADMIN_USERS` | empty = everyone except `demo` | Comma-separated users allowed to change shared resources. |
-| `CREATE_DEMO_USER` | `true` | Create the public `demo`/`demo123` account on first start. |
+| `ADMIN_USERS` | empty = nobody | Comma-separated users allowed to change shared resources. |
+| `CREATE_DEMO_USER` | `false` | Create the public `demo`/`demo123` account on first start (demo instances only). |
+| `ALLOW_REGISTRATION` | `true` | Allow new accounts to register; set `false` once your users exist. |
 | `MAX_LOGIN_ATTEMPTS` / `LOGIN_LOCKOUT_MINUTES` | `5` / `15` | Brute-force protection. |
 | `RBS_USER_DATA_DIR`, `RBS_CACHE_DIR`, `RBS_RESOURCES_DIR` | `./user_data`, `./cache`, `./resources` | Data folders. |
 
