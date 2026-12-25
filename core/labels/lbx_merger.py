@@ -509,12 +509,17 @@ class LbxMerger:
                         if rel_path not in all_resources:
                             all_resources[rel_path] = data
 
-                # Write resources to temporary directory
+                # Write resources to temporary directory. Entry names come
+                # from the uploaded zip: skip anything that would escape
+                # the temp dir (zip-slip, e.g. "../escaped.txt").
+                from core.infrastructure.paths import contained_path
                 for rel_path, data in all_resources.items():
-                    full_path = os.path.join(tmpdir, rel_path)
-                    os.makedirs(os.path.dirname(full_path), exist_ok=True)
-                    with open(full_path, "wb") as f:
-                        f.write(data)
+                    full_path = contained_path(Path(tmpdir), rel_path)
+                    if full_path is None:
+                        print(f"Warning: skipping unsafe zip entry {rel_path!r}", file=sys.stderr)
+                        continue
+                    full_path.parent.mkdir(parents=True, exist_ok=True)
+                    full_path.write_bytes(data)
 
                 # Create the final LBX (ZIP) file
                 with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as z:
