@@ -154,8 +154,15 @@ def read_ba_mapping_from_excel_bytes(excel_bytes: bytes) -> dict:
             mapping[rv_str] = ba_val
     return mapping
 
-@st.cache_data(show_spinner=False)
 def load_ba_part_names(mapping_path):
+    from core.infrastructure.paths import file_mtime_ns
+    if not mapping_path:
+        return {}
+    return _load_ba_part_names(str(mapping_path), file_mtime_ns(mapping_path))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _load_ba_part_names(mapping_path, mtime_ns):
     """
     Load BA part names from the mapping file.
     
@@ -287,8 +294,14 @@ def _build_enhanced_mapping(mapping_path_str, custom_mapping_path_str, mapping_m
 
 
 
-@st.cache_data(show_spinner=False)
 def count_parts_in_mapping(mapping_path_str: str, collection_parts: tuple = None, count_type: str = "labels"):
+    from core.infrastructure.paths import file_mtime_ns
+    return _count_parts_in_mapping(
+        mapping_path_str, collection_parts, count_type, file_mtime_ns(mapping_path_str))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _count_parts_in_mapping(mapping_path_str: str, collection_parts: tuple = None, count_type: str = "labels", mtime_ns: int = 0):
     """
     Count parts in the mapping file.
     
@@ -344,8 +357,15 @@ def count_parts_in_mapping(mapping_path_str: str, collection_parts: tuple = None
     return (total_count, collection_count)
 
 
-@st.cache_data(show_spinner=False)
 def build_ba_to_rb_mapping(mapping_path):
+    from core.infrastructure.paths import file_mtime_ns
+    if not mapping_path:
+        return {}
+    return _build_ba_to_rb_mapping(str(mapping_path), file_mtime_ns(mapping_path))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _build_ba_to_rb_mapping(mapping_path, mtime_ns):
     """
     Build a reverse mapping from BA part numbers to lists of RB part numbers.
     This allows finding similar parts that share the same BA part number.
@@ -404,7 +424,6 @@ def build_ba_to_rb_mapping(mapping_path):
         return {}
 
 
-@st.cache_data(show_spinner=False)
 def build_rb_to_similar_parts_mapping(mapping_path):
     """
     Build a mapping from each RB part to all other RB parts that share the same BA part number.
