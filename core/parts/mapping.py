@@ -165,17 +165,17 @@ def load_ba_part_names(mapping_path):
     Returns:
         dict: {rb_part: ba_part_name}
     """
-    if not mapping_path.exists():
+    if not mapping_path or not Path(mapping_path).exists():
         return {}
-    
+
     try:
         import openpyxl
         wb = openpyxl.load_workbook(mapping_path, read_only=True)
         ws = wb.active
-        
+
         # Get header row
         header_row = [cell.value for cell in ws[1]]
-        
+
         # Find BA partname column and all RB part columns
         ba_name_col_idx = None
         rb_col_indices = []
@@ -220,9 +220,9 @@ def _load_ba_mapping_data(mapping_path_str, custom_mapping_path_str=None, mappin
     Returns:
         tuple: (excel_mapping dict, custom_mapping dict)
     """
-    mapping_path = Path(mapping_path_str)
+    mapping_path = Path(mapping_path_str) if mapping_path_str else None
     excel_mapping = {}
-    if mapping_path.exists():
+    if mapping_path and mapping_path.is_file():
         with open(mapping_path, "rb") as f:
             excel_mapping = read_ba_mapping_from_excel_bytes(f.read())
 
@@ -266,7 +266,7 @@ def load_ba_mapping(mapping_path, custom_mapping_path=None):
             return 0
 
     return _build_enhanced_mapping(
-        str(mapping_path),
+        str(mapping_path) if mapping_path else "",
         str(custom_mapping_path) if custom_mapping_path else None,
         _mtime(mapping_path),
         _mtime(custom_mapping_path),
@@ -356,7 +356,7 @@ def build_ba_to_rb_mapping(mapping_path):
     Returns:
         dict: {ba_part: [rb_part1, rb_part2, ...]}
     """
-    if not mapping_path.exists():
+    if not mapping_path or not Path(mapping_path).exists():
         return {}
 
     try:
