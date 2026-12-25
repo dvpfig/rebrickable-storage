@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+* **Transient failures are no longer recorded as permanent.** A network error
+  or HTTP 5xx during the BrickArchitect sync used to checkpoint pages as done
+  and write "N/A" mappings forever; failed pages/rows are now retried on the
+  next run, and stopping mid-page saves what was collected without marking
+  the page complete. Likewise, image downloads distinguish a definitive 404
+  from a transient failure: only the former is remembered as unavailable,
+  and a cached/custom image now wins over a stale unavailable mark.
 * **Find Wanted Parts works without a BrickArchitect mapping file.** The page
   no longer blocks on the admin-only mapping sync: exact matching, pickup
   lists and exports work immediately, with a warning that similar-part
