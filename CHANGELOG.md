@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Fixed
+* **Find Wanted Parts works without a BrickArchitect mapping file.** The page
+  no longer blocks on the admin-only mapping sync: exact matching, pickup
+  lists and exports work immediately, with a warning that similar-part
+  suggestions, part names and BrickArchitect images arrive once an admin
+  runs the sync.
 * **Found counts no longer carry into a new wanted list.** Uploading/clearing a
   wanted list, changing the spare/sticker options, loading saved progress or
   starting from zero now resets the found counts and scopes the count inputs

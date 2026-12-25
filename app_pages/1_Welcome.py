@@ -51,8 +51,9 @@ st.markdown(f"#### 👋 Welcome back, **{display_name}**!")
 
 if not paths.has_mapping:
     st.warning(
-        "⚠️ **No BA vs RB mapping file found.** Labels, images and part matching need it. "
-        "Go to **👤 My Account** → **🔄 Sync latest Parts from BrickArchitect** → **Get full list of BA parts**."
+        "⚠️ **No BA vs RB mapping file found.** Exact part matching works without it; "
+        "labels, BrickArchitect images and similar-part suggestions need it. "
+        "An admin can create it via **👤 My Account** → **🔄 Sync latest Parts from BrickArchitect**."
     )
 
 

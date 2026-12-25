@@ -20,7 +20,7 @@ import streamlit as st
 
 from core.state.progress import render_summary_table
 from core.state.progress_manager import ProgressManager
-from core.infrastructure.paths import init_paths, show_missing_mapping_error, safe_filename
+from core.infrastructure.paths import init_paths, safe_filename
 from core.infrastructure.session import short_key, found_input_key
 from core.parts.mapping import load_ba_mapping, build_rb_to_similar_parts_mapping, load_ba_part_names
 from core.data.stickers import load_sticker_parts
@@ -239,7 +239,14 @@ with st.sidebar:
 # Reference data (all cached)
 # =====================================================================
 if not paths.has_mapping:
-    show_missing_mapping_error(stop=True)
+    # Exact matching needs no mapping, so don't block the page: only
+    # similar-part suggestions, BA part names and BA images are missing.
+    st.warning(
+        "⚠️ **No BrickArchitect mapping file yet** — exact matching works, but "
+        "similar-part suggestions, part names and BrickArchitect images are "
+        "unavailable until an admin runs **My Account → 🔄 Sync latest Parts "
+        "from BrickArchitect** once."
+    )
 
 custom_mapping_path = paths.resources_dir / "custom_rb_ba_mapping.csv"
 ba_mapping = load_ba_mapping(paths.mapping_path, custom_mapping_path)
