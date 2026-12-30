@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+* **Image fetch-storm protection.** When an image host is down or
+  rate-limiting, a per-host circuit breaker now pauses image requests
+  after consecutive failures (cooldown doubling from 60s to 10 minutes)
+  instead of every page rerun hammering the host again.
+* **Colour-cell escaping and button contrast.** Colour names and rgb
+  values from the downloaded colours file are escaped/validated before
+  rendering (stored-XSS hardening), and the primary button colour now
+  meets WCAG AA contrast with white text in both themes.
 * **Session revocation.** Changing your password or e-mail now signs out
   other browsers: login cookies issued before the change are rejected on
   their next page load (previously a stolen or forgotten 30-day cookie
