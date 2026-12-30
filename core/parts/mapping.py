@@ -34,15 +34,22 @@ class EnhancedMapping(dict):
         # Pre-build prefix lookup: leading digits of RB keys -> BA part value
         # For RB keys that start with digits, map those digits to the BA value
         self._prefix_to_ba: dict[str, str] = {}
+        prefix_values: dict[str, set] = {}
         for rb_key, ba_val in base_mapping.items():
             m = re.match(r'^(\d+)', rb_key)
             if m:
                 prefix = m.group(1)
                 # Only store if prefix is shorter than the key (avoid identity matches)
                 if prefix != rb_key:
-                    # First match wins (shortest RB key is typically the most generic)
-                    if prefix not in self._prefix_to_ba:
-                        self._prefix_to_ba[prefix] = ba_val
+                    prefix_values.setdefault(prefix, set()).add(ba_val)
+        # Deterministic regardless of row order: a prefix maps only when
+        # every RB key with that prefix agrees on the BA part. An ambiguous
+        # prefix (several BA parts) is not guessed - the original part
+        # number is returned and Rebrickable fallback can still work.
+        self._prefix_to_ba = {
+            prefix: next(iter(values))
+            for prefix, values in prefix_values.items() if len(values) == 1
+        }
 
     # Regex to strip RB-specific suffixes that are never part of BA part numbers.
     # Matches pr{digits} or pat{digits} at the end of a part number.
@@ -150,6 +157,14 @@ def read_ba_mapping_from_excel_bytes(excel_bytes: bytes) -> dict:
                 continue
             rv_str = str(rv).strip()
             if not rv_str:
+                continue
+            if rv_str in mapping and mapping[rv_str] != ba_val:
+                # Conflicting rows for one RB part: keep the first and say
+                # so, instead of silently letting the last row win.
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Conflicting BA mapping for RB part %s: %s vs %s (keeping first)",
+                    rv_str, mapping[rv_str], ba_val)
                 continue
             mapping[rv_str] = ba_val
     return mapping
@@ -415,7 +430,12 @@ def _build_ba_to_rb_mapping(mapping_path, mtime_ns):
                     rb_parts.append(rb_part)
 
             if rb_parts:
-                ba_to_rb[ba_part] = rb_parts
+                # Duplicate BA rows merge instead of overwriting, so
+                # similar parts from earlier rows are not lost.
+                merged = ba_to_rb.setdefault(ba_part, [])
+                for rb_part in rb_parts:
+                    if rb_part not in merged:
+                        merged.append(rb_part)
 
         wb.close()
         return ba_to_rb

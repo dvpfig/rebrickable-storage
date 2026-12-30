@@ -307,18 +307,41 @@ def merge_wanted_collection(wanted, collection, rb_to_similar_mapping=None):
     extra_rows = []
     similar_locations = {}
     if rb_to_similar_mapping:
+        # Allocate stock, don't just report it: the same physical pieces
+        # must not be promised as "similar" to several wanted lines (or to
+        # one line while also being the exact stock of another). Exact
+        # needs reserve first, then similar allocation draws down what is
+        # left, capped at each line's remaining need. Wanted order is the
+        # deterministic allocation order.
+        pool = {key: dict(locs) for key, locs in by_part_color.items()}
+        remaining_need = {}
+        for part, color, qty_wanted in zip(wanted["Part"], wanted["Color"], wanted["Quantity_wanted"]):
+            need = int(qty_wanted)
+            for loc in sorted(pool.get((part, color), {})):
+                take = min(pool[(part, color)][loc], need)
+                pool[(part, color)][loc] -= take
+                need -= take
+            remaining_need[(part, color)] = need
         for part, color, qty_wanted in zip(wanted["Part"], wanted["Color"], wanted["Quantity_wanted"]):
             similar_parts = rb_to_similar_mapping.get(part)
-            if not similar_parts:
+            if not similar_parts or remaining_need.get((part, color), 0) <= 0:
                 continue
             per_loc = {}
-            for similar_part in similar_parts:
+            for similar_part in sorted(set(similar_parts)):
                 if similar_part == part:
                     continue
-                for loc, qty in by_part_color.get((similar_part, color), {}).items():
+                for loc in sorted(pool.get((similar_part, color), {})):
+                    if remaining_need[(part, color)] <= 0:
+                        break
+                    take = min(pool[(similar_part, color)][loc],
+                               remaining_need[(part, color)])
+                    if take <= 0:
+                        continue
+                    pool[(similar_part, color)][loc] -= take
+                    remaining_need[(part, color)] -= take
                     entry = per_loc.setdefault(loc, [[], 0])
                     entry[0].append(similar_part)
-                    entry[1] += qty
+                    entry[1] += take
             if not per_loc:
                 continue
             similar_locations[(part, color)] = set(per_loc)

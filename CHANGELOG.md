@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+* **Mapping determinism and similar-stock allocation.** The prefix fallback
+  for unmapped part numbers depended on mapping row order and could guess
+  between several BrickArchitect parts; it now maps only when unambiguous.
+  Conflicting mapping rows keep the first and log a warning, and duplicate
+  rows merge their similar parts instead of overwriting. Similar stock is
+  allocated (exact needs reserve first, then similar draws down what is
+  left, capped at each line's remaining need) so the same physical pieces
+  are never promised to two wanted lines.
 * **Atomic writes everywhere.** Files are now written to a temp file and
   renamed over the target (image/label caches, custom mapping, colours,
   API key, uploaded lists/images, unavailable-image lists, the
