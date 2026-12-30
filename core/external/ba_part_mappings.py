@@ -41,6 +41,26 @@ CHECKPOINT_INTERVAL = 50   # save after this many parts processed in phase 2
 DELAY_MIN = 0
 DELAY_MAX = 0.1
 
+def _save_workbook(wb, output_file) -> None:
+    """Save the mapping workbook atomically (temp file + rename), so a
+    crash mid-save cannot truncate the only copy of the mapping."""
+    import os
+    import tempfile
+    output_file = Path(output_file)
+    fd, tmp = tempfile.mkstemp(dir=output_file.parent,
+                               prefix=f".{output_file.name}.", suffix=".tmp.xlsx")
+    os.close(fd)
+    try:
+        wb.save(tmp)
+        os.replace(tmp, output_file)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 class FetchError(Exception):
     """A transient fetch failure (network error, HTTP 5xx/429, ...).
 
@@ -292,7 +312,7 @@ def fetch_ba_parts_from_page(page: int, output_file: Path, existing_parts: set, 
             if should_stop():
                 # Save what was collected; the page is NOT done, so the
                 # caller must not advance progress past it.
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
                 wb.close()
                 existing_parts.update(new_parts)
                 return None
@@ -322,7 +342,7 @@ def fetch_ba_parts_from_page(page: int, output_file: Path, existing_parts: set, 
 
         # Save progress after each page and close workbook; only then are
         # the parts really in the workbook.
-        wb.save(output_file)
+        _save_workbook(wb, output_file)
         wb.close()
         existing_parts.update(new_parts)
         log(f"💾 Saved progress after page {page}", "info")
@@ -479,7 +499,7 @@ def fetch_ba_parts_from_category(category_name, category_url, existing_parts, ou
             parts_added += 1
             log(f"   ➕ Added {partnum} - {partname} (from {category_name})", "success")
 
-        wb.save(output_file)
+        _save_workbook(wb, output_file)
         wb.close()
         existing_parts.update(new_parts)
         if stopped:
@@ -552,8 +572,9 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
     def save_progress(last_page, categories_done=False):
         """Save progress to file."""
         try:
-            with open(progress_file, "w") as f:
-                json.dump({"last_page_completed": last_page, "categories_done": categories_done}, f)
+            from core.infrastructure.paths import atomic_write_text
+            atomic_write_text(progress_file, json.dumps(
+                {"last_page_completed": last_page, "categories_done": categories_done}))
         except Exception:
             pass
     
@@ -576,7 +597,7 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
         # Add RB part columns dynamically based on NR_RB_COLUMNS
         header_row.extend([f"RB part_{i+1}" for i in range(NR_RB_COLUMNS)])
         ws.append(header_row)
-        wb.save(output_file)
+        _save_workbook(wb, output_file)
         wb.close()
         log(f"🆕 Created new workbook: {output_file.name}", "info")
     
@@ -757,7 +778,7 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
             if should_stop():
                 log("⏹️ Phase 2 stopped by user", "warning")
                 stats["stopped"] = True
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
                 wb.close()
                 update_stats()
                 break
@@ -791,12 +812,12 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
                 for i, rb in enumerate(rb_parts[:NR_RB_COLUMNS]):
                     ws.cell(row=r, column=FIRST_RB_COLUMN + i, value=rb)
                 # Save immediately after writing data
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
             else:
                 # Mark explicitly as not found to avoid refetching each run
                 ws.cell(row=r, column=FIRST_RB_COLUMN, value="N/A")
                 # Save immediately after writing data
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
 
             stats["processed"] += 1
             update_stats()
@@ -810,12 +831,12 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
 
     except Exception as e:
         log(f"❌ Unexpected error during Phase 2: {e}. Saving progress.", "error")
-        wb.save(output_file)
+        _save_workbook(wb, output_file)
         wb.close()
         raise
 
     # Final save and close
-    wb.save(output_file)
+    _save_workbook(wb, output_file)
     wb.close()
     if not stats["stopped"]:
         log(f"✅ Phase 2 completed. Processed {stats['processed']} items. Results saved to {output_file.name}", "success")

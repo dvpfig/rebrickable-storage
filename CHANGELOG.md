@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+* **Atomic writes everywhere.** Files are now written to a temp file and
+  renamed over the target (image/label caches, custom mapping, colours,
+  API key, uploaded lists/images, unavailable-image lists, the
+  BrickArchitect mapping workbook and its progress file, merged label
+  files), so a crash or concurrent reader never sees a truncated file.
+  Zero-byte cache images left by interrupted downloads are treated as
+  missing and refetched instead of trusted forever.
 * **Release and backup safety.** `docker compose` now refuses to start when
   `APP_DATA_LOCATION` is unset (instead of mounting at the host root) and
   supports pinning `RBS_VERSION` so updates happen deliberately, with a

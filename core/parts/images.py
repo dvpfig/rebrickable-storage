@@ -19,9 +19,18 @@ MAX_WORKERS = 10  # Thread pool size for parallel image fetching
 TIMEOUT = 4  # HTTP request timeout in seconds
 
 # Configure logging
-from core.infrastructure.paths import contained_path
+from core.infrastructure.paths import atomic_write_bytes, atomic_write_text, contained_path
 
 logger = logging.getLogger(__name__)
+
+
+def _usable_cache_file(path) -> bool:
+    """A cache file counts only if it has content: a zero-byte file left by
+    an interrupted download must be treated as missing and refetched."""
+    try:
+        return path is not None and path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def _part_image_path(directory: Path, part_id: str, ext: str = "png"):
@@ -84,11 +93,10 @@ def _save_unavailable_images(unavailable_images: Set[str], user_data_dir: Path):
         file_path.parent.mkdir(parents=True, exist_ok=True)
         
         # Save as JSON
-        with open(file_path, 'w') as f:
-            json.dump({
-                "unavailable_parts": sorted(list(unavailable_images)),
-                "last_updated": str(pd.Timestamp.now())
-            }, f, indent=2)
+        atomic_write_text(file_path, json.dumps({
+            "unavailable_parts": sorted(list(unavailable_images)),
+            "last_updated": str(pd.Timestamp.now())
+        }, indent=2))
     except Exception as e:
         logger.error(f"Failed to save unavailable images to {file_path}: {e}")
 
@@ -130,11 +138,10 @@ def _save_ba_unavailable_images(ba_unavailable_images: Set[str], user_data_dir: 
     file_path = _get_ba_unavailable_images_file(user_data_dir)
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(file_path, 'w') as f:
-            json.dump({
-                "ba_unavailable_parts": sorted(list(ba_unavailable_images)),
-                "last_updated": str(pd.Timestamp.now())
-            }, f, indent=2)
+        atomic_write_text(file_path, json.dumps({
+            "ba_unavailable_parts": sorted(list(ba_unavailable_images)),
+            "last_updated": str(pd.Timestamp.now())
+        }, indent=2))
     except Exception as e:
         logger.error(f"Failed to save BA-unavailable images to {file_path}: {e}")
 
@@ -337,8 +344,7 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
         ba_missing = ba_status == "missing"
         if data:
             try:
-                with open(local_png, "wb") as f:
-                    f.write(data)
+                atomic_write_bytes(local_png, data)
                 logger.info(f"[BA:{identifier} RB:{rb_display}] Successfully downloaded from BrickArchitect ({len(data)} bytes)")
                 return (identifier, str(local_png), "ba")
             except Exception as e:
@@ -381,9 +387,7 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
                     # Save to Rebrickable cache (using BA part number for consistency)
                     rb_png = _part_image_path(cache_rb_dir, identifier)
                     try:
-                        cache_rb_dir.mkdir(parents=True, exist_ok=True)
-                        with open(rb_png, "wb") as f:
-                            f.write(rb_data)
+                        atomic_write_bytes(rb_png, rb_data)
                         logger.info(f"[BA:{identifier} RB:{rb_display}] Successfully downloaded from Rebrickable (saved as {identifier}.png)")
                         return (identifier, str(rb_png), "rb")
                     except Exception as e:
@@ -500,16 +504,16 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
         # another user) must win over a stale unavailable mark.
 
         # Priority 1: Check BrickArchitect cache
-        if pid in png_paths and png_paths[pid].exists():
+        if pid in png_paths and _usable_cache_file(png_paths[pid]):
             file_cache[pid] = str(png_paths[pid])
         # Priority 2: Check Rebrickable cache
-        elif pid in rb_png_paths and rb_png_paths[pid].exists():
+        elif pid in rb_png_paths and _usable_cache_file(rb_png_paths[pid]):
             file_cache[pid] = str(rb_png_paths[pid])
         # Priority 3: Check user-uploaded images (PNG)
-        elif pid in user_png_paths and user_png_paths[pid].exists():
+        elif pid in user_png_paths and _usable_cache_file(user_png_paths[pid]):
             file_cache[pid] = str(user_png_paths[pid])
         # Priority 3: Check user-uploaded images (JPG)
-        elif pid in user_jpg_paths and user_jpg_paths[pid].exists():
+        elif pid in user_jpg_paths and _usable_cache_file(user_jpg_paths[pid]):
             file_cache[pid] = str(user_jpg_paths[pid])
             
         if progress_callback and (idx + 1) % 100 == 0:
@@ -747,8 +751,7 @@ def save_user_uploaded_image(uploaded_file, part_num: str, user_uploaded_dir: Pa
         # Save file with part number as filename (no path separators)
         from core.infrastructure.paths import safe_filename
         save_path = user_uploaded_dir / safe_filename(f"{part_num}.{file_ext}")
-        with open(save_path, "wb") as f:
-            f.write(uploaded_file.getbuffer())
+        atomic_write_bytes(save_path, bytes(uploaded_file.getbuffer()))
         
         return True
     except Exception as e:
@@ -857,8 +860,7 @@ def upload_custom_images(uploaded_files, user_uploaded_dir: Path) -> dict:
 
         try:
             # Save the file
-            with open(target_path, "wb") as f:
-                f.write(uploaded_file.getbuffer())
+            atomic_write_bytes(target_path, bytes(uploaded_file.getbuffer()))
 
             stats["total"] += 1
             if is_overwrite:
@@ -957,7 +959,7 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
 
     # 1. Check cache first
     cached_png = cache_rb_dir / safe_filename(f"{rb_part_num}.png")
-    if cached_png.exists():
+    if _usable_cache_file(cached_png):
         return str(cached_png)
 
     # 2. Fetch from Rebrickable API (unless recently found missing)
@@ -980,9 +982,7 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
 
         img_data = fetch_image_bytes(part_info["part_img_url"])
         if img_data:
-            cache_rb_dir.mkdir(parents=True, exist_ok=True)
-            with open(cached_png, "wb") as f:
-                f.write(img_data)
+            atomic_write_bytes(cached_png, img_data)
             _RB_ON_DEMAND_MISSES.pop(rb_part_num, None)
             return str(cached_png)
     except Exception as e:

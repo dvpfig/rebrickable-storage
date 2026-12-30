@@ -9,6 +9,7 @@ import os
 import requests
 from pathlib import Path
 import openpyxl
+from core.infrastructure.paths import atomic_write_bytes
 
 
 def download_ba_images(mapping_path: Path, cache_images_dir: Path, timeout: int = 10, progress_callback=None, stop_flag_callback=None, stats_callback=None, filter_mode: str = "all", collection_parts: set = None):
@@ -148,8 +149,7 @@ def download_ba_images(mapping_path: Path, cache_images_dir: Path, timeout: int 
             }
             response = requests.get(image_url, headers=headers, timeout=timeout)
             if response.status_code == 200 and response.content:
-                with open(save_path, "wb") as f:
-                    f.write(response.content)
+                atomic_write_bytes(save_path, response.content)
                 log(f"✅ Saved: {filename}", "success")
                 stats["downloaded"] += 1
                 update_stats()
