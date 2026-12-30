@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Fixed
+* **Release and backup safety.** `docker compose` now refuses to start when
+  `APP_DATA_LOCATION` is unset (instead of mounting at the host root) and
+  supports pinning `RBS_VERSION` so updates happen deliberately, with a
+  documented backup/restore/rollback procedure (including that backups
+  contain password hashes and API keys). A release-tag check
+  (`scripts/check_release_version.py`) fails when the tag and `APP_VERSION`
+  differ; the release workflow additionally runs lint + tests before
+  pushing, tags `:latest` only for full releases, drops unused write
+  permissions and builds arm64 images.
 * **Reference-data caches notice replacements.** Part names, similar-part
   mappings, mapping counts and colours were cached by file path only, so an
   admin BrickArchitect sync (or colours re-download) that replaced the file
