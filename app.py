@@ -89,6 +89,18 @@ auth_manager.authenticator.login(
 auth_status = st.session_state.get("authentication_status", None)
 username = st.session_state.get("username", None) if auth_status else None
 
+# A cookie for a renamed/removed account, or one issued before a password
+# or e-mail change revoked it, must not keep a session alive (the old
+# username also crashed page loads after an e-mail change).
+if auth_status is True and username and (
+        not auth_manager.user_exists(username)
+        or auth_manager.session_revoked(username)):
+    auth_manager.force_logout()
+    auth_status = None
+    username = None
+    flash("🔐 Your session was signed out because the account changed. "
+          "Please log in again.", "warning")
+
 # Never keep one user's data in the session of another (logout / re-login)
 bind_session_to_user(username)
 ensure_session_state_keys()
