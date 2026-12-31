@@ -91,9 +91,7 @@ def render_csv_upload_section(sm) -> None:
         return
 
     if st.button(f"📥 Import {len(uploaded_files)} file(s)", key="import_csv_button", type="primary"):
-        existing_sets = sm.load_sets_metadata()
-        existing_numbers = {s["set_number"] for s in existing_sets}
-        imported, skipped, errors = 0, 0, []
+        to_import, errors = [], []
         for uploaded_file in uploaded_files:
             ok, msg = validate_csv_file(uploaded_file)
             if not ok:
@@ -105,20 +103,14 @@ def render_csv_upload_section(sm) -> None:
             except ValueError as e:
                 errors.append(f"{uploaded_file.name}: {e}")
                 continue
-            unique = []
-            for s in new_sets:
-                if s["set_number"] in existing_numbers:
-                    skipped += 1
-                    continue
-                existing_numbers.add(s["set_number"])
-                unique.append(s)
-            if unique:
+            if new_sets:
                 (sm.sets_dir / source_name).write_bytes(uploaded_file.getvalue())
-                existing_sets.extend(unique)
-                imported += len(unique)
+                to_import.extend(new_sets)
 
+        # Locked merge against the current file, so a concurrent session's
+        # changes are not overwritten by a stale in-memory list.
+        imported, skipped = sm.add_sets(to_import) if to_import else (0, 0)
         if imported:
-            sm.save_sets_metadata(existing_sets)
             linked = sm.link_cached_inventories()
             _refresh_session(sm)
             msg = f"Imported {imported} set(s)"

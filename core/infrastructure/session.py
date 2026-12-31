@@ -99,3 +99,14 @@ def ensure_session_state_keys():
 
 def short_key(*args) -> str:
     return md5("::".join(map(str, args)).encode("utf-8")).hexdigest()
+
+
+def found_input_key(generation, part, color, location, row_idx) -> str:
+    """Widget key for a found-count input, scoped to one pickup list.
+
+    The generation changes whenever a new wanted list / progress is loaded,
+    so stale widget values from the previous list can never re-sync into
+    the new list's found counts (same part+colour+location+row would
+    otherwise collide).
+    """
+    return short_key("found_input", generation, part, color, location, row_idx)
