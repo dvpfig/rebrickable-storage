@@ -158,6 +158,9 @@ class AuthManager:
         
         cookie_name = os.getenv('COOKIE_NAME', self.config['cookie'].get('name', 'rebrickable_storage_cookie'))
         cookie_expiry = int(os.getenv('COOKIE_EXPIRY_DAYS', str(self.config['cookie'].get('expiry_days', 30))))
+        self._cookie_name = cookie_name
+        self._cookie_key = cookie_key
+        self._cookie_expiry_days = cookie_expiry
         
         # One authenticator per browser session, sharing the credentials dict
         self.authenticator = stauth.Authenticate(
@@ -232,6 +235,71 @@ class AuthManager:
         
         # Set secure permissions
         set_secure_file_permissions(self.config_path)
+
+    # ------------------------------------------------------------------
+    # Session revocation
+    # ------------------------------------------------------------------
+    def user_exists(self, username: str) -> bool:
+        return username in self.config['credentials']['usernames']
+
+    def revoke_other_sessions(self, username: str) -> None:
+        """Invalidate login cookies issued before now for ``username``.
+
+        streamlit-authenticator cookies are stateless JWTs (username +
+        expiry), so revocation is a per-user "valid after" timestamp: a
+        cookie whose issue time (expiry minus the cookie lifetime) predates
+        it is rejected on the next page load. The current browser gets a
+        fresh cookie so changing your own password does not log you out.
+        """
+        with self._shared.lock:
+            user = self.config['credentials']['usernames'].get(username)
+            if user is None:
+                return
+            user['sessions_valid_after'] = datetime.now().isoformat()
+            self._save_config()
+            valid_after = user['sessions_valid_after']
+        st.session_state['_sessions_valid_after_seen'] = valid_after
+        try:
+            self.authenticator.cookie_controller.set_cookie()
+        except Exception:
+            pass
+
+    def session_revoked(self, username: str, cookie_token: str = None) -> bool:
+        """True when the presented login cookie predates a revocation."""
+        user = self.config['credentials']['usernames'].get(username)
+        if user is None:
+            return True
+        valid_after = user.get('sessions_valid_after')
+        if not valid_after:
+            return False
+        if st.session_state.get('_sessions_valid_after_seen') == valid_after:
+            return False  # this browser just refreshed its cookie
+        if cookie_token is None:
+            try:
+                cookie_token = st.context.cookies.get(self._cookie_name)
+            except Exception:
+                cookie_token = None
+        if not cookie_token:
+            return False  # fresh form login, no cookie presented
+        try:
+            import jwt
+            payload = jwt.decode(cookie_token, self._cookie_key,
+                                 algorithms=['HS256'])
+            issued = float(payload['exp_date']) - self._cookie_expiry_days * 86400
+            return issued < datetime.fromisoformat(str(valid_after)).timestamp()
+        except Exception:
+            return True
+
+    # Re-authentication (current-password prompts) throttling: guesses in
+    # one browser session are capped, like login attempts.
+    MAX_REAUTH_FAILURES = 5
+
+    def _reauth_blocked(self) -> bool:
+        return st.session_state.get('_reauth_failures', 0) >= self.MAX_REAUTH_FAILURES
+
+    def _record_reauth_failure(self) -> None:
+        st.session_state['_reauth_failures'] = \
+            st.session_state.get('_reauth_failures', 0) + 1
 
     def check_session_timeout(self, username: str) -> bool:
         """
@@ -395,6 +463,10 @@ class AuthManager:
             True when the password was changed.
         """
         from streamlit_authenticator.utilities import CredentialsError
+        if self._reauth_blocked():
+            st.error("🔒 Too many incorrect current-password attempts in this "
+                     "session. Log out and back in to try again.")
+            return False
         try:
             changed = self.authenticator.reset_password(
                 username, location="main", clear_on_submit=True, key="change_password_form",
@@ -407,6 +479,7 @@ class AuthManager:
                 },
             )
         except CredentialsError:
+            self._record_reauth_failure()
             st.error("❌ The current password is incorrect.")
             if self.audit_logger:
                 self.audit_logger.log_security_event("PASSWORD_CHANGE_FAILED", username, "wrong current password")
@@ -420,6 +493,7 @@ class AuthManager:
         if changed:
             with self._shared.lock:
                 self._save_config()
+            self.revoke_other_sessions(username)
             if self.audit_logger:
                 self.audit_logger.log_security_event("PASSWORD_CHANGED", username, "")
             return True
@@ -440,6 +514,9 @@ class AuthManager:
         from streamlit_authenticator.utilities import Validator
 
         new_email = (new_email or "").strip().lower()
+        if self._reauth_blocked():
+            return None, ("Too many incorrect password attempts in this "
+                          "session. Log out and back in to try again.")
         if username == "demo":
             return None, "The shared demo account cannot be changed."
         if not Validator().validate_email(new_email):
@@ -455,6 +532,7 @@ class AuthManager:
             except ValueError:
                 ok = False
             if not ok:
+                self._record_reauth_failure()
                 if self.audit_logger:
                     self.audit_logger.log_security_event("EMAIL_CHANGE_FAILED", username, "wrong password")
                 return None, "The password is incorrect."
@@ -495,6 +573,7 @@ class AuthManager:
                         pass
                 return None, f"Could not save the change: {e}"
 
+        self.revoke_other_sessions(new_username)
         if self.audit_logger:
             self.audit_logger.log_security_event(
                 "EMAIL_CHANGED", username, f"new e-mail {new_email}" + (f", username -> {new_username}" if renames_login else "")

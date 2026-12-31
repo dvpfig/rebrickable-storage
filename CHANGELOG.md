@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixed
+* **Session revocation.** Changing your password or e-mail now signs out
+  other browsers: login cookies issued before the change are rejected on
+  their next page load (previously a stolen or forgotten 30-day cookie
+  kept working after a password change). A cookie for a renamed/removed
+  account no longer crashes page loads. Repeated wrong current-password
+  guesses in the change-password/e-mail forms are capped per session.
 * **Mapping determinism and similar-stock allocation.** The prefix fallback
   for unmapped part numbers depended on mapping row order and could guess
   between several BrickArchitect parts; it now maps only when unambiguous.
