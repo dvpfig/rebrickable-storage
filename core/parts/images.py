@@ -8,6 +8,9 @@ from streamlit import cache_data
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Set, Optional
 import logging
+import threading
+import time
+from urllib.parse import urlparse
 
 # Parts recently looked up on Rebrickable without result (process-wide, avoids
 # repeating the same API call on every rerun of the pickup list)
@@ -250,6 +253,50 @@ def precompute_location_images(collection_df_serialized: bytes, ba_mapping: dict
     return out, part_image_map, stats
     
 
+# --- Fetch-storm protection -------------------------------------------------
+# A rerun-heavy page can refetch hundreds of images; when a host is down or
+# rate-limiting, every rerun would hammer it again. Per-host circuit
+# breaker: after consecutive transient failures, requests pause for a
+# cooldown that doubles on each reopening (60s -> 600s max). A definitive
+# answer (200 or 404) resets it - the host is responding.
+_BREAKER_THRESHOLD = 5
+_BREAKER_BASE_COOLDOWN = 60.0
+_BREAKER_MAX_COOLDOWN = 600.0
+_breaker_lock = threading.Lock()
+_breaker_state: Dict[str, dict] = {}
+
+
+def _breaker_open(host: str) -> bool:
+    with _breaker_lock:
+        state = _breaker_state.get(host)
+        return bool(state and time.monotonic() < state["open_until"])
+
+
+def _breaker_record(host: str, responded: bool) -> None:
+    with _breaker_lock:
+        state = _breaker_state.setdefault(
+            host, {"failures": 0, "open_until": 0.0,
+                   "cooldown": _BREAKER_BASE_COOLDOWN})
+        if responded:
+            state.update(failures=0, open_until=0.0,
+                         cooldown=_BREAKER_BASE_COOLDOWN)
+            return
+        state["failures"] += 1
+        if state["failures"] >= _BREAKER_THRESHOLD:
+            state["open_until"] = time.monotonic() + state["cooldown"]
+            state["cooldown"] = min(state["cooldown"] * 2,
+                                     _BREAKER_MAX_COOLDOWN)
+            state["failures"] = 0
+            logger.warning("Image fetch circuit breaker open for %s", host)
+
+
+def _host_of(url: str) -> str:
+    try:
+        return urlparse(url).netloc or url
+    except Exception:
+        return url
+
+
 def fetch_image_bytes_status(url: str, _session: Optional[requests.Session] = None):
     """Fetch image bytes, distinguishing a definitive 404 from a transient
     failure. Returns (data, status): status is "ok", "missing" (HTTP 404 -
@@ -260,20 +307,28 @@ def fetch_image_bytes_status(url: str, _session: Optional[requests.Session] = No
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
+    host = _host_of(url)
+    if _breaker_open(host):
+        return None, "error"
     try:
         if _session:
             r = _session.get(url, headers=headers, timeout=TIMEOUT)
         else:
             r = requests.get(url, headers=headers, timeout=TIMEOUT)
     except Exception:
+        _breaker_record(host, responded=False)
         return None, "error"
     if r.status_code == 404:
+        _breaker_record(host, responded=True)
         return None, "missing"
     if r.status_code == 200 and r.content:
         content_type = (r.headers.get("Content-Type") or "").lower()
         if content_type and not content_type.startswith("image/"):
+            _breaker_record(host, responded=False)
             return None, "error"  # e.g. an HTML error page with status 200
+        _breaker_record(host, responded=True)
         return r.content, "ok"
+    _breaker_record(host, responded=False)
     return None, "error"
 
 
@@ -288,14 +343,20 @@ def fetch_image_bytes(url: str, _session: Optional[requests.Session] = None):
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
+    host = _host_of(url)
+    if _breaker_open(host):
+        return None
     try:
         if _session:
             r = _session.get(url, headers=headers, timeout=TIMEOUT)
         else:
             r = requests.get(url, headers=headers, timeout=TIMEOUT)
         if r.status_code == 200 and r.content:
+            _breaker_record(host, responded=True)
             return r.content
+        _breaker_record(host, responded=r.status_code == 404)
     except Exception:
+        _breaker_record(host, responded=False)
         return None
     return None
 

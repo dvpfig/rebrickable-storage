@@ -351,7 +351,8 @@ def render_missing_parts_by_set(set_results: Dict, merged_df: pd.DataFrame,
                     if color_id is not None:
                         color_html = render_color_cell(color_id, color_lookup)
                     else:
-                        color_html = f"<span>{color_name}</span>"
+                        import html as _html
+                        color_html = f"<span>{_html.escape(str(color_name))}</span>"
 
                     # Available display with status indicator
                     available_in_set = min(quantity, qty_missing)
