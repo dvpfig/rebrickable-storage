@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core.state.progress import render_summary_table
+from core.state.progress import allocated_wanted, render_summary_table
 from core.state.progress_manager import ProgressManager
 from core.infrastructure.paths import init_paths, safe_filename
 from core.infrastructure.session import short_key, found_input_key
@@ -462,7 +462,7 @@ def location_card(location, loc_df, second_loc_rows, imgs):
     _sync_found_from_widgets(loc_df)
     found_map = st.session_state.get("found_counts", {})
     lines = len(loc_df)
-    wanted_here = int(loc_df["Quantity_wanted"].sum()) if lines else 0
+    wanted_here = int(allocated_wanted(loc_df).sum()) if lines else 0
     found_here = sum(
         min(found_map.get((str(r.Part), str(r.Color), str(r.Location)), 0), int(r.Quantity_wanted))
         for r in loc_df.itertuples()

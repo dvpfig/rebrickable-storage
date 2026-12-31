@@ -325,9 +325,10 @@ def generate_pickup_list_pdf(
         pdf.ln(3)
 
     # Build location summary
-    loc_summary = merged_df.groupby("Location").agg(
+    from core.state.progress import allocated_wanted
+    loc_summary = merged_df.assign(_allocated=allocated_wanted(merged_df)).groupby("Location").agg(
         parts_count=("Part", "count"),
-        total_wanted=("Quantity_wanted", "sum"),
+        total_wanted=("_allocated", "sum"),
     ).reset_index()
 
     existing_locations = set(loc_summary["Location"].values)

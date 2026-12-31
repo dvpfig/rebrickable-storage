@@ -3,6 +3,37 @@ import streamlit as st
 import pandas as pd
 
 
+def allocated_wanted(merged_df) -> pd.Series:
+    """Wanted quantity allocated to each row of the merged pickup list.
+
+    A wanted line appears once per location holding it, with the full
+    Quantity_wanted repeated on every row - summing that column per
+    location counts the line several times. Allocation gives each row
+    min(available here, still unallocated), with any shortfall on the
+    line's last row, so allocations sum to the true wanted total.
+    """
+    df = merged_df
+    avail = (
+        pd.to_numeric(df.get("Quantity_have", 0), errors="coerce").fillna(0)
+        + pd.to_numeric(df.get("Quantity_similar", 0), errors="coerce").fillna(0)
+    ).clip(lower=0)
+    allocated = pd.Series(0, index=df.index, dtype=int)
+    keys = list(zip(df["Part"].astype(str), df["Color"].astype(str)))
+    remaining = {}
+    last_row = {}
+    for idx, key in zip(df.index, keys):
+        remaining.setdefault(key, int(df.at[idx, "Quantity_wanted"]))
+        last_row[key] = idx
+    for idx, key in zip(df.index, keys):
+        take = min(int(avail.at[idx]), remaining[key])
+        allocated.at[idx] = take
+        remaining[key] -= take
+    for key, left in remaining.items():
+        if left > 0:
+            allocated.at[last_row[key]] += left
+    return allocated
+
+
 def render_summary_table(merged_df, set_search_results=None, set_found_counts=None, color_lookup=None):
     """
     Render summary & progress table by location, including set-found counts.
@@ -14,10 +45,11 @@ def render_summary_table(merged_df, set_search_results=None, set_found_counts=No
         color_lookup: Dict mapping color_id to color info (with 'name' key)
     """
     # Start with the location-based summary from merged_df
+    merged_df = merged_df.assign(_allocated=allocated_wanted(merged_df))
     summary = merged_df.groupby("Location").agg(
         parts_count=("Part", "count"),
         found_parts=("Found", "sum"),
-        total_wanted=("Quantity_wanted", "sum")
+        total_wanted=("_allocated", "sum")
     ).reset_index()
 
     # Add set-based rows if we have set search results
@@ -70,7 +102,7 @@ def render_summary_table(merged_df, set_search_results=None, set_found_counts=No
     summary["completion_%"] = (100 * summary["found_parts"] / summary["total_wanted"].where(summary["total_wanted"] > 0)).round(1).fillna(0)
 
     st.markdown("### 📈 Summary & Progress by Location")
-    overall = overall_progress(merged_df, set_found_counts)
+    overall = overall_progress(merged_df, set_found_counts, color_lookup)
     c1, c2, c3 = st.columns(3)
     c1.metric("Parts found", f"{overall['found']} / {overall['wanted']}")
     c2.metric("Part/color lines complete", f"{overall['lines_done']} / {overall['lines']}")
@@ -92,11 +124,14 @@ def render_summary_table(merged_df, set_search_results=None, set_found_counts=No
     )
 
 
-def overall_progress(merged_df, set_found_counts=None) -> dict:
+def overall_progress(merged_df, set_found_counts=None, color_lookup=None) -> dict:
     """
     Progress of the whole pickup list counted per Part+Color (a part listed
     in several locations is wanted only once): found pieces are added up
-    over locations and sets and capped at the wanted quantity.
+    over locations and owned sets and capped per line at the wanted
+    quantity, so over-finding one line can never mask a missing one.
+    Set-found keys are (part, colour name, set); colour names are mapped
+    back to ids via color_lookup when given.
     """
     if merged_df is None or merged_df.empty:
         return {"found": 0, "wanted": 0, "lines": 0, "lines_done": 0, "not_found_lines": 0}
@@ -113,14 +148,26 @@ def overall_progress(merged_df, set_found_counts=None) -> dict:
         wanted=("Quantity_wanted", "max"), found=("Found", "sum"),
         not_found=("Location", lambda s: (s == "❌ Not Found").all()),
     )
-    found = grouped[["found", "wanted"]].min(axis=1)
-    # pieces found in owned sets count towards the total as well
-    total_found = int(found.sum()) + int(sum((set_found_counts or {}).values()))
-    total_wanted = int(grouped["wanted"].sum())
+    found_by_line = grouped["found"].to_dict()
+    name_to_id = {}
+    if color_lookup:
+        for color_id, info in color_lookup.items():
+            if info.get("name"):
+                name_to_id[info["name"]] = str(color_id)
+    for (part, color_name, _set_key), count in (set_found_counts or {}).items():
+        color_id = name_to_id.get(color_name, str(color_name))
+        key = (str(part), color_id)
+        if key in found_by_line:
+            found_by_line[key] += int(count)
+    capped = {
+        key: min(found_by_line[key], int(grouped.at[key, "wanted"]))
+        for key in found_by_line
+    }
     return {
-        "found": min(total_found, total_wanted),
-        "wanted": total_wanted,
+        "found": int(sum(capped.values())),
+        "wanted": int(grouped["wanted"].sum()),
         "lines": int(len(grouped)),
-        "lines_done": int((grouped["found"] >= grouped["wanted"]).sum()),
+        "lines_done": int(sum(
+            1 for key in capped if capped[key] >= int(grouped.at[key, "wanted"]))),
         "not_found_lines": int(grouped["not_found"].sum()),
     }

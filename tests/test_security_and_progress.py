@@ -87,6 +87,14 @@ def test_overall_progress_caps_found_at_wanted():
         "found": 5, "wanted": 8, "lines": 2,
         "lines_done": 1, "not_found_lines": 1,
     }
-    # pieces found in owned sets count too, still capped
-    assert overall_progress(merged, {("3002", "Red", "31147-1"): 10})["found"] == 8
+    # pieces found in owned sets count too, capped per line
+    lookup = {"1": {"name": "Red"}, "4": {"name": "Blue"}}
+    assert overall_progress(merged, {("3002", "Red", "31147-1"): 10}, lookup)["found"] == 8
+    # over-finding one line in sets must not mask another missing line
+    masked = _merged([
+        ("3001", "4", "Box A", 2, 2, 0, 2),
+        ("3002", "1", "❌ Not Found", 2, 0, 0, 0),
+    ])
+    progress = overall_progress(masked, {("3001", "Blue", "31147-1"): 2}, lookup)
+    assert progress["found"] == 2 and progress["lines_done"] == 1
     assert overall_progress(None)["wanted"] == 0
