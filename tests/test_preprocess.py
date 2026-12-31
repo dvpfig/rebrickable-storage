@@ -175,9 +175,9 @@ def test_merge_similar_parts_same_and_other_location():
     assert by_loc["Box A"].Quantity_have == 2
     assert by_loc["Box A"].Quantity_similar == 3
     assert by_loc["Box A"].Replacement_parts == "3001b"
-    assert by_loc["Box B"].Quantity_have == 0
-    assert by_loc["Box B"].Quantity_similar == 1
-    assert by_loc["Box B"].Available
+    # Similar stock is allocated up to the remaining need (5 - 2 exact = 3,
+    # filled from Box A), so Box B's extra similar piece is not promised.
+    assert "Box B" not in by_loc
 
 
 def test_merge_blank_location_becomes_no_location():
