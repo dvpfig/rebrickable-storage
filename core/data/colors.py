@@ -56,8 +56,13 @@ def ensure_colors_csv(colors_path: Path) -> bool:
     return download_colors_csv(colors_path)
 
 
-@cache_data(show_spinner=False)
 def load_colors(colors_path):
+    from core.infrastructure.paths import file_mtime_ns
+    return _load_colors(str(colors_path), file_mtime_ns(colors_path))
+
+
+@cache_data(show_spinner=False, max_entries=8)
+def _load_colors(colors_path, mtime_ns):
     """
     Load and parse LEGO color data from CSV file.
     

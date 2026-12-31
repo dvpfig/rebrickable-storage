@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+* **Reference-data caches notice replacements.** Part names, similar-part
+  mappings, mapping counts and colours were cached by file path only, so an
+  admin BrickArchitect sync (or colours re-download) that replaced the file
+  in place was invisible until restart. Cache keys now include the file
+  modification time, and the pickup page's collection/merged hashes include
+  the mapping, custom-mapping and colours versions (plus API-key presence),
+  so regenerating after a sync actually uses the new data.
 * **Progress counts and quantity validation.** Over-finding one line in owned
   sets could mask another line that was entirely missing (progress showed
   complete); found counts are now capped per part/colour line, and location
