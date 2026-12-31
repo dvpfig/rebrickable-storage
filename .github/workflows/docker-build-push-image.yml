@@ -1,12 +1,3 @@
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-# GitHub recommends pinning actions to a commit SHA.
-# To get a newer version, you will need to update the SHA.
-# You can also reference a tag or branch, but the action may change without warning.
-
 name: Publish Docker image
 
 on:
@@ -15,16 +6,34 @@ on:
 
 jobs:
   push_to_registry:
-    name: Push Docker image to Docker Hub
+    name: Test, then push Docker image to Docker Hub
     runs-on: ubuntu-latest
     permissions:
-      packages: write
       contents: read
-      attestations: write
-      id-token: write
     steps:
       - name: Check out the repo
         uses: actions/checkout@v5
+
+      # A mistyped tag must never publish a mislabelled image.
+      - name: Verify tag matches APP_VERSION
+        run: python3 scripts/check_release_version.py "${GITHUB_REF_NAME}"
+
+      # Never publish an untested image: same checks as CI.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Lint and test
+        run: |
+          pip install -r requirements-dev.txt
+          ruff check .
+          python -m pytest -q
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
         uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
@@ -32,18 +41,25 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # Release tag "v0.11.0" -> image tags "0.11.0" and "latest"
+      # Release tag "v0.11.0" -> image tag "0.11.0"; ":latest" only for a
+      # full release, never for a prerelease.
       - name: Compute image tags
         id: tags
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          echo "tags=dvpfig/rebrickable-storage:latest,dvpfig/rebrickable-storage:${VERSION}" >> "$GITHUB_OUTPUT"
+          TAGS="dvpfig/rebrickable-storage:${VERSION}"
+          if [ "${{ github.event.release.prerelease }}" != "true" ]; then
+            TAGS="${TAGS},dvpfig/rebrickable-storage:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker image
-        id: push
         uses: docker/build-push-action@3b5e8027fcad23fda98b2e3ac259d8d67585f671
         with:
           context: .
           file: ./Dockerfile
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
