@@ -5,6 +5,7 @@ import zipfile
 import io
 from pathlib import Path
 from streamlit import cache_data
+from core.infrastructure.paths import atomic_write_bytes
 
 
 def download_colors_csv(colors_path: Path) -> bool:
@@ -33,8 +34,8 @@ def download_colors_csv(colors_path: Path) -> bool:
 
             # Extract the first CSV file
             colors_path.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(csv_files[0]) as src, open(colors_path, 'wb') as dst:
-                dst.write(src.read())
+            with zf.open(csv_files[0]) as src:
+                atomic_write_bytes(colors_path, src.read())
 
         return True
     except Exception:
@@ -56,8 +57,13 @@ def ensure_colors_csv(colors_path: Path) -> bool:
     return download_colors_csv(colors_path)
 
 
-@cache_data(show_spinner=False)
 def load_colors(colors_path):
+    from core.infrastructure.paths import file_mtime_ns
+    return _load_colors(str(colors_path), file_mtime_ns(colors_path))
+
+
+@cache_data(show_spinner=False, max_entries=8)
+def _load_colors(colors_path, mtime_ns):
     """
     Load and parse LEGO color data from CSV file.
     
@@ -123,9 +129,15 @@ def render_color_cell(color_id, color_lookup):
     color_info = color_lookup.get(cid)
     if not color_info:
         return f"[Unknown ID: {cid}]"
-    rgb = color_info["rgb"].lstrip('#')
+    # Colour names/rgb come from a downloaded CSV: never interpolate them
+    # into unsafe HTML unescaped (stored XSS), and only accept hex rgb.
+    import html as _html
+    import re as _re
+    rgb = str(color_info["rgb"]).lstrip('#')
+    if not _re.fullmatch(r'[0-9A-Fa-f]{6}', rgb):
+        rgb = "000000"
     trans = color_info["is_trans"]
-    name = color_info["name"]
+    name = _html.escape(str(color_info["name"]))
     label = "Transparent" if trans else "Solid"
     return (
         f"<div style='display:flex;align-items:center;gap:8px;'>"

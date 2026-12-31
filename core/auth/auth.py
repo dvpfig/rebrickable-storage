@@ -26,6 +26,58 @@ from core.auth.security import AuditLogger, SessionTimeoutManager, set_secure_fi
 # Former hard-coded development default - treated as "no key configured"
 _INSECURE_DEFAULT_COOKIE_KEY = "rebrickable_storage_secret_key_12345"
 
+# Placeholder values shipped in the example/docs files. Accepting one would
+# let anybody who read the docs forge a login cookie for any user, so they
+# are rejected wherever they appear.
+_PLACEHOLDER_COOKIE_KEYS = {
+    _INSECURE_DEFAULT_COOKIE_KEY,
+    "your-secure-random-key-here",
+    "replace-with-a-generated-key",
+    "change-me",
+    "changeme",
+    "secret",
+}
+
+_COOKIE_KEY_HINT = (
+    'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
+)
+
+
+def validate_cookie_secret_key(key: str, production: bool) -> str:
+    """Return ``key`` if it is safe to sign login cookies with, else raise.
+
+    Known placeholders are always rejected; in production the key must also
+    be at least 32 characters.
+    """
+    if key.strip().lower() in _PLACEHOLDER_COOKIE_KEYS:
+        raise ValueError(
+            "COOKIE_SECRET_KEY is still set to a placeholder value from the "
+            f"example configuration. {_COOKIE_KEY_HINT}"
+        )
+    if production and len(key) < 32:
+        raise ValueError(
+            "COOKIE_SECRET_KEY must be at least 32 characters in production. "
+            + _COOKIE_KEY_HINT
+        )
+    return key
+
+
+def env_flag(name: str, default: bool) -> bool:
+    """Boolean environment variable: true/1/yes/on vs false/0/no/off."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("true", "1", "yes", "on")
+
+
+def registration_allowed() -> bool:
+    """Whether new accounts may register (``ALLOW_REGISTRATION``, default on).
+
+    Turn it off once the intended users exist, especially on an instance
+    reachable from the internet: there is no captcha or e-mail verification.
+    """
+    return env_flag("ALLOW_REGISTRATION", True)
+
 MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_MINUTES = int(os.getenv("LOGIN_LOCKOUT_MINUTES", "15"))
 
@@ -94,7 +146,11 @@ class AuthManager:
         self.config = self._shared.config
 
         cookie_key = os.getenv('COOKIE_SECRET_KEY')
-        if not cookie_key:
+        if cookie_key:
+            cookie_key = validate_cookie_secret_key(
+                cookie_key, production=os.getenv('APP_ENV') == 'production'
+            )
+        else:
             # In production, this should fail. For development, use config value
             if os.getenv('APP_ENV') == 'production':
                 raise ValueError("COOKIE_SECRET_KEY environment variable is required in production")
@@ -102,6 +158,9 @@ class AuthManager:
         
         cookie_name = os.getenv('COOKIE_NAME', self.config['cookie'].get('name', 'rebrickable_storage_cookie'))
         cookie_expiry = int(os.getenv('COOKIE_EXPIRY_DAYS', str(self.config['cookie'].get('expiry_days', 30))))
+        self._cookie_name = cookie_name
+        self._cookie_key = cookie_key
+        self._cookie_expiry_days = cookie_expiry
         
         # One authenticator per browser session, sharing the credentials dict
         self.authenticator = stauth.Authenticate(
@@ -137,8 +196,11 @@ class AuthManager:
             bcrypt.gensalt(rounds=self.BCRYPT_ROUNDS)
         ).decode('utf-8')
 
-        # Use environment variable for cookie key, otherwise a random per-install key
-        cookie_key = os.getenv('COOKIE_SECRET_KEY') or secrets.token_urlsafe(32)
+        # Never copy the environment cookie key into the config file: it
+        # would end up in every backup of the data volume. An empty value
+        # makes development installs generate (and store) their own random
+        # key on first start; production requires the environment variable.
+        cookie_key = "" if os.getenv('COOKIE_SECRET_KEY') else secrets.token_urlsafe(32)
         
         default_config = {
             'credentials': {
@@ -162,8 +224,9 @@ class AuthManager:
             }
         }
 
-        # Optional demo account (set CREATE_DEMO_USER=false to disable)
-        if os.getenv('CREATE_DEMO_USER', 'true').lower() in ('false', '0', 'no'):
+        # Public demo account is opt-in (CREATE_DEMO_USER=true): a known
+        # password must never appear on a fresh install by default.
+        if not env_flag('CREATE_DEMO_USER', False):
             default_config['credentials']['usernames'] = {}
 
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -172,6 +235,71 @@ class AuthManager:
         
         # Set secure permissions
         set_secure_file_permissions(self.config_path)
+
+    # ------------------------------------------------------------------
+    # Session revocation
+    # ------------------------------------------------------------------
+    def user_exists(self, username: str) -> bool:
+        return username in self.config['credentials']['usernames']
+
+    def revoke_other_sessions(self, username: str) -> None:
+        """Invalidate login cookies issued before now for ``username``.
+
+        streamlit-authenticator cookies are stateless JWTs (username +
+        expiry), so revocation is a per-user "valid after" timestamp: a
+        cookie whose issue time (expiry minus the cookie lifetime) predates
+        it is rejected on the next page load. The current browser gets a
+        fresh cookie so changing your own password does not log you out.
+        """
+        with self._shared.lock:
+            user = self.config['credentials']['usernames'].get(username)
+            if user is None:
+                return
+            user['sessions_valid_after'] = datetime.now().isoformat()
+            self._save_config()
+            valid_after = user['sessions_valid_after']
+        st.session_state['_sessions_valid_after_seen'] = valid_after
+        try:
+            self.authenticator.cookie_controller.set_cookie()
+        except Exception:
+            pass
+
+    def session_revoked(self, username: str, cookie_token: str = None) -> bool:
+        """True when the presented login cookie predates a revocation."""
+        user = self.config['credentials']['usernames'].get(username)
+        if user is None:
+            return True
+        valid_after = user.get('sessions_valid_after')
+        if not valid_after:
+            return False
+        if st.session_state.get('_sessions_valid_after_seen') == valid_after:
+            return False  # this browser just refreshed its cookie
+        if cookie_token is None:
+            try:
+                cookie_token = st.context.cookies.get(self._cookie_name)
+            except Exception:
+                cookie_token = None
+        if not cookie_token:
+            return False  # fresh form login, no cookie presented
+        try:
+            import jwt
+            payload = jwt.decode(cookie_token, self._cookie_key,
+                                 algorithms=['HS256'])
+            issued = float(payload['exp_date']) - self._cookie_expiry_days * 86400
+            return issued < datetime.fromisoformat(str(valid_after)).timestamp()
+        except Exception:
+            return True
+
+    # Re-authentication (current-password prompts) throttling: guesses in
+    # one browser session are capped, like login attempts.
+    MAX_REAUTH_FAILURES = 5
+
+    def _reauth_blocked(self) -> bool:
+        return st.session_state.get('_reauth_failures', 0) >= self.MAX_REAUTH_FAILURES
+
+    def _record_reauth_failure(self) -> None:
+        st.session_state['_reauth_failures'] = \
+            st.session_state.get('_reauth_failures', 0) + 1
 
     def check_session_timeout(self, username: str) -> bool:
         """
@@ -289,6 +417,12 @@ class AuthManager:
         Creates a new user account with rate limiting fields initialized.
         Displays success/error messages in the UI.
         """
+        if not registration_allowed():
+            st.info(
+                "Registration is closed on this instance. "
+                "Ask the person who runs it to create your account."
+            )
+            return
         try:
             email, username, name = self.authenticator.register_user(
                 merge_username_email=True,
@@ -329,6 +463,10 @@ class AuthManager:
             True when the password was changed.
         """
         from streamlit_authenticator.utilities import CredentialsError
+        if self._reauth_blocked():
+            st.error("🔒 Too many incorrect current-password attempts in this "
+                     "session. Log out and back in to try again.")
+            return False
         try:
             changed = self.authenticator.reset_password(
                 username, location="main", clear_on_submit=True, key="change_password_form",
@@ -341,6 +479,7 @@ class AuthManager:
                 },
             )
         except CredentialsError:
+            self._record_reauth_failure()
             st.error("❌ The current password is incorrect.")
             if self.audit_logger:
                 self.audit_logger.log_security_event("PASSWORD_CHANGE_FAILED", username, "wrong current password")
@@ -354,6 +493,7 @@ class AuthManager:
         if changed:
             with self._shared.lock:
                 self._save_config()
+            self.revoke_other_sessions(username)
             if self.audit_logger:
                 self.audit_logger.log_security_event("PASSWORD_CHANGED", username, "")
             return True
@@ -374,6 +514,9 @@ class AuthManager:
         from streamlit_authenticator.utilities import Validator
 
         new_email = (new_email or "").strip().lower()
+        if self._reauth_blocked():
+            return None, ("Too many incorrect password attempts in this "
+                          "session. Log out and back in to try again.")
         if username == "demo":
             return None, "The shared demo account cannot be changed."
         if not Validator().validate_email(new_email):
@@ -389,6 +532,7 @@ class AuthManager:
             except ValueError:
                 ok = False
             if not ok:
+                self._record_reauth_failure()
                 if self.audit_logger:
                     self.audit_logger.log_security_event("EMAIL_CHANGE_FAILED", username, "wrong password")
                 return None, "The password is incorrect."
@@ -429,6 +573,7 @@ class AuthManager:
                         pass
                 return None, f"Could not save the change: {e}"
 
+        self.revoke_other_sessions(new_username)
         if self.audit_logger:
             self.audit_logger.log_security_event(
                 "EMAIL_CHANGED", username, f"new e-mail {new_email}" + (f", username -> {new_username}" if renames_login else "")

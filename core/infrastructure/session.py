@@ -40,16 +40,18 @@ def is_admin(username) -> bool:
     Whether ``username`` may change resources shared by all users
     (BrickArchitect mapping database, custom mapping rules, colors database).
 
-    Set ``ADMIN_USERS`` to a comma separated list of usernames to restrict
-    these actions. When it is not set every registered user except the
-    public ``demo`` account is allowed (previous behaviour).
+    Set ``ADMIN_USERS`` to a comma separated list of usernames to allow
+    these actions. When it is not set nobody is an admin (secure default:
+    a fresh install exposed to a network must not hand shared-resource
+    control to whoever registers first). The public ``demo`` account is
+    never an admin, even if listed.
     """
-    if not username:
+    if not username or username.lower() == "demo":
         return False
     admins = os.getenv("ADMIN_USERS", "").strip()
-    if admins:
-        return username.lower() in {a.strip().lower() for a in admins.split(",") if a.strip()}
-    return username.lower() != "demo"
+    if not admins:
+        return False
+    return username.lower() in {a.strip().lower() for a in admins.split(",") if a.strip()}
 
 
 def ensure_session_state_keys():
@@ -97,3 +99,14 @@ def ensure_session_state_keys():
 
 def short_key(*args) -> str:
     return md5("::".join(map(str, args)).encode("utf-8")).hexdigest()
+
+
+def found_input_key(generation, part, color, location, row_idx) -> str:
+    """Widget key for a found-count input, scoped to one pickup list.
+
+    The generation changes whenever a new wanted list / progress is loaded,
+    so stale widget values from the previous list can never re-sync into
+    the new list's found counts (same part+colour+location+row would
+    otherwise collide).
+    """
+    return short_key("found_input", generation, part, color, location, row_idx)

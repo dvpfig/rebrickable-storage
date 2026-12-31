@@ -8,6 +8,7 @@ in the user's data directory.
 
 from pathlib import Path
 from typing import Optional
+from core.infrastructure.paths import atomic_write_text
 
 
 def save_api_key(user_data_dir: Path, api_key: str) -> None:
@@ -36,7 +37,7 @@ def save_api_key(user_data_dir: Path, api_key: str) -> None:
     
     # Write the API key to the file
     try:
-        api_key_file.write_text(api_key.strip(), encoding="utf-8")
+        atomic_write_text(api_key_file, api_key.strip())
         from core.auth.security import set_secure_file_permissions
         set_secure_file_permissions(api_key_file)
     except Exception as e:

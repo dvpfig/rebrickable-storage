@@ -13,6 +13,8 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from core.infrastructure.paths import contained_path
+
 logger = logging.getLogger(__name__)
 
 
@@ -173,8 +175,8 @@ class ProgressManager:
             FileNotFoundError: If file does not exist.
             json.JSONDecodeError: If file contains invalid JSON.
         """
-        file_path = self.user_progress_dir / filename
-        if not file_path.exists():
+        file_path = contained_path(self.user_progress_dir, filename)
+        if file_path is None or not file_path.exists():
             raise FileNotFoundError(f"Progress file not found: {filename}")
 
         raw = file_path.read_text(encoding="utf-8")
@@ -242,8 +244,10 @@ class ProgressManager:
             raise ValueError("Progress name is empty after sanitization.")
 
         new_filename = f"{sanitized}.json"
-        old_path = self.user_progress_dir / old_filename
-        new_path = self.user_progress_dir / new_filename
+        old_path = contained_path(self.user_progress_dir, old_filename)
+        new_path = contained_path(self.user_progress_dir, new_filename)
+        if old_path is None or new_path is None:
+            raise ValueError("Invalid progress file name.")
 
         if new_path.exists() and old_path != new_path:
             raise FileExistsError(f"A progress file named '{sanitized}' already exists.")
@@ -258,6 +262,7 @@ class ProgressManager:
         Args:
             filename: The JSON filename to delete.
         """
-        file_path = self.user_progress_dir / filename
-        file_path.unlink(missing_ok=True)
+        file_path = contained_path(self.user_progress_dir, filename)
+        if file_path is not None:
+            file_path.unlink(missing_ok=True)
 

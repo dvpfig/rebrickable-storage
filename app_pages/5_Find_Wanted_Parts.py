@@ -18,10 +18,10 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core.state.progress import render_summary_table
+from core.state.progress import allocated_wanted, render_summary_table
 from core.state.progress_manager import ProgressManager
-from core.infrastructure.paths import init_paths, show_missing_mapping_error, safe_filename
-from core.infrastructure.session import short_key
+from core.infrastructure.paths import file_mtime_ns, init_paths, safe_filename
+from core.infrastructure.session import short_key, found_input_key
 from core.parts.mapping import load_ba_mapping, build_rb_to_similar_parts_mapping, load_ba_part_names
 from core.data.stickers import load_sticker_parts
 from core.data.preprocess import load_wanted_files, load_collection_files, merge_wanted_collection, NOT_FOUND, NamedBytes
@@ -71,8 +71,15 @@ def wanted_file_objects():
     return files
 
 
+def _bump_pickup_generation():
+    st.session_state["pickup_generation"] = st.session_state.get("pickup_generation", 0) + 1
+
+
 def reset_pickup_state():
     """Forget the generated pickup list (wanted files or collection changed)."""
+    _bump_pickup_generation()
+    st.session_state["found_counts"] = {}
+    st.session_state["set_found_counts"] = {}
     st.session_state["start_processing"] = False
     st.session_state["_session_restored_from_progress"] = False
     st.session_state["_progress_choice_made"] = False
@@ -97,6 +104,10 @@ def wanted_store_texts():
 
 
 def apply_loaded_progress(loaded, filename):
+    _bump_pickup_generation()
+    for key in ("pdf_pickup_bytes", "set_search_results", "set_search_results_b",
+                "rb_images_shown", "progress_default_name"):
+        st.session_state.pop(key, None)
     st.session_state["found_counts"] = loaded.get("found_counts", {})
     st.session_state["set_found_counts"] = loaded.get("set_found_counts", {})
     st.session_state["current_progress_filename"] = filename
@@ -228,7 +239,14 @@ with st.sidebar:
 # Reference data (all cached)
 # =====================================================================
 if not paths.has_mapping:
-    show_missing_mapping_error(stop=True)
+    # Exact matching needs no mapping, so don't block the page: only
+    # similar-part suggestions, BA part names and BA images are missing.
+    st.warning(
+        "⚠️ **No BrickArchitect mapping file yet** — exact matching works, but "
+        "similar-part suggestions, part names and BrickArchitect images are "
+        "unavailable until an admin runs **My Account → 🔄 Sync latest Parts "
+        "from BrickArchitect** once."
+    )
 
 custom_mapping_path = paths.resources_dir / "custom_rb_ba_mapping.csv"
 ba_mapping = load_ba_mapping(paths.mapping_path, custom_mapping_path)
@@ -394,8 +412,17 @@ search_mode = st.segmented_control(
 ) or "A"
 
 
+def _reference_data_stamp():
+    """Mapping/custom-mapping/colours versions: an admin sync or colours
+    re-download must invalidate precomputed images and the merged list."""
+    return ":".join(str(file_mtime_ns(p)) for p in (
+        paths.mapping_path, custom_mapping_path, paths.colors_path))
+
+
 def _collection_hash():
     h = hashlib.md5()
+    h.update(_reference_data_stamp().encode())
+    h.update(b"api-key" if api_key else b"no-api-key")
     for f in collection_file_paths:
         if isinstance(f, Path):
             stat = f.stat()
@@ -429,7 +456,8 @@ def _sync_found_from_widgets(loc_df):
     """Copy number_input values into found_counts before computing statuses."""
     found = st.session_state.setdefault("found_counts", {})
     for row_idx, row in loc_df.iterrows():
-        wk = short_key("found_input", row["Part"], row["Color"], row["Location"], row_idx)
+        wk = found_input_key(st.session_state.get("pickup_generation", 0),
+                             row["Part"], row["Color"], row["Location"], row_idx)
         if wk in st.session_state:
             found[(str(row["Part"]), str(row["Color"]), str(row["Location"]))] = int(st.session_state[wk] or 0)
 
@@ -443,7 +471,7 @@ def location_card(location, loc_df, second_loc_rows, imgs):
     _sync_found_from_widgets(loc_df)
     found_map = st.session_state.get("found_counts", {})
     lines = len(loc_df)
-    wanted_here = int(loc_df["Quantity_wanted"].sum()) if lines else 0
+    wanted_here = int(allocated_wanted(loc_df).sum()) if lines else 0
     found_here = sum(
         min(found_map.get((str(r.Part), str(r.Color), str(r.Location)), 0), int(r.Quantity_wanted))
         for r in loc_df.itertuples()
@@ -603,6 +631,7 @@ if search_mode == "A":
                     choice = st.radio("Continue a saved progress or start fresh?", options=options, key="progress_choice_radio")
                     if st.button("✅ Continue", key="progress_choice_confirm", type="primary"):
                         if choice == options[0]:
+                            _bump_pickup_generation()
                             st.session_state["found_counts"] = {}
                             st.session_state["set_found_counts"] = {}
                             st.session_state["current_progress_filename"] = None
@@ -644,6 +673,7 @@ if search_mode == "A":
             src_hash = hashlib.md5(
                 pd.util.hash_pandas_object(wanted).values.tobytes()
                 + pd.util.hash_pandas_object(collection).values.tobytes()
+                + _reference_data_stamp().encode()
             ).hexdigest()
             if st.session_state.get("merged_df") is None or st.session_state.get("merged_source_hash") != src_hash:
                 with st.spinner("Matching wanted parts with your collection..."):

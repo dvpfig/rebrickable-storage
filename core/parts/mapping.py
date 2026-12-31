@@ -34,15 +34,22 @@ class EnhancedMapping(dict):
         # Pre-build prefix lookup: leading digits of RB keys -> BA part value
         # For RB keys that start with digits, map those digits to the BA value
         self._prefix_to_ba: dict[str, str] = {}
+        prefix_values: dict[str, set] = {}
         for rb_key, ba_val in base_mapping.items():
             m = re.match(r'^(\d+)', rb_key)
             if m:
                 prefix = m.group(1)
                 # Only store if prefix is shorter than the key (avoid identity matches)
                 if prefix != rb_key:
-                    # First match wins (shortest RB key is typically the most generic)
-                    if prefix not in self._prefix_to_ba:
-                        self._prefix_to_ba[prefix] = ba_val
+                    prefix_values.setdefault(prefix, set()).add(ba_val)
+        # Deterministic regardless of row order: a prefix maps only when
+        # every RB key with that prefix agrees on the BA part. An ambiguous
+        # prefix (several BA parts) is not guessed - the original part
+        # number is returned and Rebrickable fallback can still work.
+        self._prefix_to_ba = {
+            prefix: next(iter(values))
+            for prefix, values in prefix_values.items() if len(values) == 1
+        }
 
     # Regex to strip RB-specific suffixes that are never part of BA part numbers.
     # Matches pr{digits} or pat{digits} at the end of a part number.
@@ -151,11 +158,26 @@ def read_ba_mapping_from_excel_bytes(excel_bytes: bytes) -> dict:
             rv_str = str(rv).strip()
             if not rv_str:
                 continue
+            if rv_str in mapping and mapping[rv_str] != ba_val:
+                # Conflicting rows for one RB part: keep the first and say
+                # so, instead of silently letting the last row win.
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Conflicting BA mapping for RB part %s: %s vs %s (keeping first)",
+                    rv_str, mapping[rv_str], ba_val)
+                continue
             mapping[rv_str] = ba_val
     return mapping
 
-@st.cache_data(show_spinner=False)
 def load_ba_part_names(mapping_path):
+    from core.infrastructure.paths import file_mtime_ns
+    if not mapping_path:
+        return {}
+    return _load_ba_part_names(str(mapping_path), file_mtime_ns(mapping_path))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _load_ba_part_names(mapping_path, mtime_ns):
     """
     Load BA part names from the mapping file.
     
@@ -165,17 +187,17 @@ def load_ba_part_names(mapping_path):
     Returns:
         dict: {rb_part: ba_part_name}
     """
-    if not mapping_path.exists():
+    if not mapping_path or not Path(mapping_path).exists():
         return {}
-    
+
     try:
         import openpyxl
         wb = openpyxl.load_workbook(mapping_path, read_only=True)
         ws = wb.active
-        
+
         # Get header row
         header_row = [cell.value for cell in ws[1]]
-        
+
         # Find BA partname column and all RB part columns
         ba_name_col_idx = None
         rb_col_indices = []
@@ -220,9 +242,9 @@ def _load_ba_mapping_data(mapping_path_str, custom_mapping_path_str=None, mappin
     Returns:
         tuple: (excel_mapping dict, custom_mapping dict)
     """
-    mapping_path = Path(mapping_path_str)
+    mapping_path = Path(mapping_path_str) if mapping_path_str else None
     excel_mapping = {}
-    if mapping_path.exists():
+    if mapping_path and mapping_path.is_file():
         with open(mapping_path, "rb") as f:
             excel_mapping = read_ba_mapping_from_excel_bytes(f.read())
 
@@ -266,7 +288,7 @@ def load_ba_mapping(mapping_path, custom_mapping_path=None):
             return 0
 
     return _build_enhanced_mapping(
-        str(mapping_path),
+        str(mapping_path) if mapping_path else "",
         str(custom_mapping_path) if custom_mapping_path else None,
         _mtime(mapping_path),
         _mtime(custom_mapping_path),
@@ -287,8 +309,14 @@ def _build_enhanced_mapping(mapping_path_str, custom_mapping_path_str, mapping_m
 
 
 
-@st.cache_data(show_spinner=False)
 def count_parts_in_mapping(mapping_path_str: str, collection_parts: tuple = None, count_type: str = "labels"):
+    from core.infrastructure.paths import file_mtime_ns
+    return _count_parts_in_mapping(
+        mapping_path_str, collection_parts, count_type, file_mtime_ns(mapping_path_str))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _count_parts_in_mapping(mapping_path_str: str, collection_parts: tuple = None, count_type: str = "labels", mtime_ns: int = 0):
     """
     Count parts in the mapping file.
     
@@ -344,8 +372,15 @@ def count_parts_in_mapping(mapping_path_str: str, collection_parts: tuple = None
     return (total_count, collection_count)
 
 
-@st.cache_data(show_spinner=False)
 def build_ba_to_rb_mapping(mapping_path):
+    from core.infrastructure.paths import file_mtime_ns
+    if not mapping_path:
+        return {}
+    return _build_ba_to_rb_mapping(str(mapping_path), file_mtime_ns(mapping_path))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _build_ba_to_rb_mapping(mapping_path, mtime_ns):
     """
     Build a reverse mapping from BA part numbers to lists of RB part numbers.
     This allows finding similar parts that share the same BA part number.
@@ -356,7 +391,7 @@ def build_ba_to_rb_mapping(mapping_path):
     Returns:
         dict: {ba_part: [rb_part1, rb_part2, ...]}
     """
-    if not mapping_path.exists():
+    if not mapping_path or not Path(mapping_path).exists():
         return {}
 
     try:
@@ -395,7 +430,12 @@ def build_ba_to_rb_mapping(mapping_path):
                     rb_parts.append(rb_part)
 
             if rb_parts:
-                ba_to_rb[ba_part] = rb_parts
+                # Duplicate BA rows merge instead of overwriting, so
+                # similar parts from earlier rows are not lost.
+                merged = ba_to_rb.setdefault(ba_part, [])
+                for rb_part in rb_parts:
+                    if rb_part not in merged:
+                        merged.append(rb_part)
 
         wb.close()
         return ba_to_rb
@@ -404,7 +444,6 @@ def build_ba_to_rb_mapping(mapping_path):
         return {}
 
 
-@st.cache_data(show_spinner=False)
 def build_rb_to_similar_parts_mapping(mapping_path):
     """
     Build a mapping from each RB part to all other RB parts that share the same BA part number.

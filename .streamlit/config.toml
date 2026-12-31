@@ -17,10 +17,10 @@ toolbarMode = "viewer"
 # Light and dark variants share the app colours; users pick one (or follow the
 # system setting) in ⋮ → Settings, the choice is remembered by the browser.
 [theme]
-primaryColor = "#4A90E2"
+primaryColor = "#2563A8"
 
 [theme.light]
-primaryColor = "#4A90E2"
+primaryColor = "#2563A8"
 
 [theme.dark]
-primaryColor = "#5B9FEE"
+primaryColor = "#2F6FBE"

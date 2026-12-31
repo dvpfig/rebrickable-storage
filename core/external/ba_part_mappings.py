@@ -41,6 +41,34 @@ CHECKPOINT_INTERVAL = 50   # save after this many parts processed in phase 2
 DELAY_MIN = 0
 DELAY_MAX = 0.1
 
+def _save_workbook(wb, output_file) -> None:
+    """Save the mapping workbook atomically (temp file + rename), so a
+    crash mid-save cannot truncate the only copy of the mapping."""
+    import os
+    import tempfile
+    output_file = Path(output_file)
+    fd, tmp = tempfile.mkstemp(dir=output_file.parent,
+                               prefix=f".{output_file.name}.", suffix=".tmp.xlsx")
+    os.close(fd)
+    try:
+        wb.save(tmp)
+        os.replace(tmp, output_file)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class FetchError(Exception):
+    """A transient fetch failure (network error, HTTP 5xx/429, ...).
+
+    Raised instead of returning an empty result, so callers never record a
+    temporary failure as a permanent "not found" / "page done".
+    """
+
+
 FIRST_RB_COLUMN = 3
 NR_RB_COLUMNS = 80
 LAST_RB_COLUMN = FIRST_RB_COLUMN + NR_RB_COLUMNS - 1
@@ -188,9 +216,14 @@ def get_rebrickable_parts(ba_part_number: str, log_callback=None):
     url = f"{BASE_URL}{ba_part_number}"
     try:
         response = requests.get(url, headers=HEADERS, timeout=10)
-        if response.status_code != 200:
-            log(f"⚠️ HTTP {response.status_code} for {url}", "warning")
-            return []
+    except Exception as e:
+        raise FetchError(f"Error fetching {ba_part_number}: {e}") from e
+    if response.status_code == 404:
+        log(f"⚠️ No BrickArchitect page for {ba_part_number} (404)", "warning")
+        return []
+    if response.status_code != 200:
+        raise FetchError(f"HTTP {response.status_code} for {url}")
+    try:
 
         soup = BeautifulSoup(response.text, "html.parser")
 
@@ -217,9 +250,10 @@ def get_rebrickable_parts(ba_part_number: str, log_callback=None):
 
         return rebrick_parts
 
+    except FetchError:
+        raise
     except Exception as e:
-        log(f"⚠️ Error fetching {ba_part_number}: {e}", "error")
-        return []
+        raise FetchError(f"Error parsing {ba_part_number}: {e}") from e
 
 
 # ---------------------------------------------------------------------
@@ -251,16 +285,16 @@ def fetch_ba_parts_from_page(page: int, output_file: Path, existing_parts: set, 
         return False
     
     if should_stop():
-        return 0
-    
+        return None
+
     log(f"🌐 Fetching page {page}/{TOTAL_PAGES}...", "info")
     url = MOST_COMMON_URL.format(page)
-    
+
     try:
         response = requests.get(url, headers=HEADERS, timeout=10)
         if response.status_code != 200:
-            log(f"⚠️ Failed to load page {page}", "warning")
-            return 0
+            log(f"⚠️ Failed to load page {page} (HTTP {response.status_code})", "warning")
+            return None
 
         soup = BeautifulSoup(response.text, "html.parser")
 
@@ -273,11 +307,16 @@ def fetch_ba_parts_from_page(page: int, output_file: Path, existing_parts: set, 
         ws = wb.active
         
         parts_added = 0
+        new_parts = []
         for part in parts:
             if should_stop():
+                # Save what was collected; the page is NOT done, so the
+                # caller must not advance progress past it.
+                _save_workbook(wb, output_file)
                 wb.close()
-                return parts_added
-            
+                existing_parts.update(new_parts)
+                return None
+
             num_tag = part.find("span", class_="partnum")
             name_tag = part.find("span", class_="partname")
             img_tag = part.find("span", class_="td part_image")
@@ -297,13 +336,15 @@ def fetch_ba_parts_from_page(page: int, output_file: Path, existing_parts: set, 
                 
                 partname = name_tag.get_text(strip=True)
                 ws.append([partnum, partname])
-                existing_parts.add(partnum)
+                new_parts.append(partnum)
                 log(f"   ➕ Added {partnum} - {partname}", "success")
                 parts_added += 1
 
-        # Save progress after each page and close workbook
-        wb.save(output_file)
+        # Save progress after each page and close workbook; only then are
+        # the parts really in the workbook.
+        _save_workbook(wb, output_file)
         wb.close()
+        existing_parts.update(new_parts)
         log(f"💾 Saved progress after page {page}", "info")
         time.sleep(random.uniform(DELAY_MIN, DELAY_MAX))
         
@@ -311,7 +352,7 @@ def fetch_ba_parts_from_page(page: int, output_file: Path, existing_parts: set, 
         
     except Exception as e:
         log(f"❌ Error fetching page {page}: {e}", "error")
-        return 0
+        return None
 
 
 # ---------------------------------------------------------------------
@@ -338,7 +379,7 @@ def fetch_category_links(log_callback=None):
         response = requests.get(CATEGORIES_URL, headers=HEADERS, timeout=15)
         if response.status_code != 200:
             log(f"⚠️ Failed to load categories page (HTTP {response.status_code})", "warning")
-            return []
+            return None
         
         soup = BeautifulSoup(response.text, "html.parser")
         links = soup.find_all("a", href=True)
@@ -353,7 +394,7 @@ def fetch_category_links(log_callback=None):
         return categories
     except Exception as e:
         log(f"❌ Error fetching categories: {e}", "error")
-        return []
+        return None
 
 
 # ---------------------------------------------------------------------
@@ -390,8 +431,8 @@ def fetch_ba_parts_from_category(category_name, category_url, existing_parts, ou
         return False
     
     if should_stop():
-        return 0
-    
+        return None
+
     # Append suffix to show all parts (retired + current) in table view
     url = category_url + CATEGORY_SUFFIX
     log(f"🌐 Fetching category '{category_name}'", "info")
@@ -400,7 +441,7 @@ def fetch_ba_parts_from_category(category_name, category_url, existing_parts, ou
         response = requests.get(url, headers=HEADERS, timeout=15)
         if response.status_code != 200:
             log(f"⚠️ Failed to load category '{category_name}' (HTTP {response.status_code})", "warning")
-            return 0
+            return None
         
         soup = BeautifulSoup(response.text, "html.parser")
         rows = soup.find_all("div", class_="tr")
@@ -414,8 +455,11 @@ def fetch_ba_parts_from_category(category_name, category_url, existing_parts, ou
         ws = wb.active
         
         parts_added = 0
+        new_parts = []
+        stopped = False
         for row in rows[1:]:  # skip header row
             if should_stop():
+                stopped = True
                 break
             
             # Check if "Overall Rank" column is empty
@@ -451,12 +495,15 @@ def fetch_ba_parts_from_category(category_name, category_url, existing_parts, ou
             partname = name_tag.get_text(strip=True) if name_tag else ""
             
             ws.append([partnum, partname])
-            existing_parts.add(partnum)
+            new_parts.append(partnum)
             parts_added += 1
             log(f"   ➕ Added {partnum} - {partname} (from {category_name})", "success")
-        
-        wb.save(output_file)
+
+        _save_workbook(wb, output_file)
         wb.close()
+        existing_parts.update(new_parts)
+        if stopped:
+            return None
         
         if parts_added > 0:
             log(f"💾 Saved {parts_added} new parts from category '{category_name}'", "info")
@@ -468,7 +515,7 @@ def fetch_ba_parts_from_category(category_name, category_url, existing_parts, ou
         
     except Exception as e:
         log(f"❌ Error fetching category '{category_name}': {e}", "error")
-        return 0
+        return None
 
 
 # ---------------------------------------------------------------------
@@ -497,7 +544,7 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
     """
     import json
     
-    stats = {"phase": 1, "pages_processed": 0, "last_page_completed": 0, "parts_added": 0, "categories_processed": 0, "category_parts_added": 0, "stopped": False}
+    stats = {"phase": 1, "pages_processed": 0, "last_page_completed": 0, "parts_added": 0, "categories_processed": 0, "category_parts_added": 0, "stopped": False, "failed": 0}
     
     def log(message, status="info"):
         if log_callback:
@@ -525,8 +572,9 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
     def save_progress(last_page, categories_done=False):
         """Save progress to file."""
         try:
-            with open(progress_file, "w") as f:
-                json.dump({"last_page_completed": last_page, "categories_done": categories_done}, f)
+            from core.infrastructure.paths import atomic_write_text
+            atomic_write_text(progress_file, json.dumps(
+                {"last_page_completed": last_page, "categories_done": categories_done}))
         except Exception:
             pass
     
@@ -549,7 +597,7 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
         # Add RB part columns dynamically based on NR_RB_COLUMNS
         header_row.extend([f"RB part_{i+1}" for i in range(NR_RB_COLUMNS)])
         ws.append(header_row)
-        wb.save(output_file)
+        _save_workbook(wb, output_file)
         wb.close()
         log(f"🆕 Created new workbook: {output_file.name}", "info")
     
@@ -584,6 +632,14 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
         log("📋 Phase 1a: Fetching most-common parts pages...", "info")
         for page in range(start_page, TOTAL_PAGES + 1):
             parts_added = fetch_ba_parts_from_page(page, output_file, existing_parts, log_callback, stop_flag_callback)
+            if parts_added is None:
+                # Failed or stopped mid-page: do not advance progress, so
+                # the next run retries this page instead of skipping it.
+                stats["failed"] += 1
+                stats["stopped"] = True
+                log(f"⏹️ Phase 1 paused at page {page} (fetch failed or stopped); it will be retried on the next run.", "warning")
+                update_stats()
+                break
             stats["pages_processed"] += 1
             stats["last_page_completed"] = page
             stats["parts_added"] += parts_added
@@ -610,7 +666,13 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
         
         # Fetch category links
         categories = fetch_category_links(log_callback)
-        
+        if categories is None:
+            stats["failed"] += 1
+            stats["stopped"] = True
+            log("⏹️ Phase 1 paused: category list could not be loaded; retry on the next run.", "warning")
+            update_stats()
+            return stats
+
         for cat_name, cat_url in categories:
             if stop_flag_callback and stop_flag_callback():
                 log("⏹️ Phase 1 stopped by user during category scraping", "warning")
@@ -622,17 +684,22 @@ def fetch_all_ba_parts(output_file: Path, start_page=1, log_callback=None, stop_
                 cat_name, cat_url, existing_parts, output_file,
                 log_callback, stop_flag_callback
             )
+            if cat_parts is None:
+                # Keep categories_done unset so the scan is retried; parts
+                # already added are deduped via existing_parts.
+                stats["failed"] += 1
+                continue
             stats["categories_processed"] += 1
             stats["category_parts_added"] += cat_parts
             stats["parts_added"] += cat_parts
             update_stats()
-        
-        if not stats["stopped"]:
+
+        if not stats["stopped"] and not stats["failed"]:
             save_progress(TOTAL_PAGES, categories_done=True)
     else:
         log("📋 Phase 1b: Category pages already completed, skipping.", "info")
     
-    if not stats["stopped"]:
+    if not stats["stopped"] and not stats["failed"]:
         # All done — clean up progress file
         clear_progress()
         log(
@@ -662,7 +729,7 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
     Returns:
         dict: Statistics about the fetch process
     """
-    stats = {"phase": 2, "total": 0, "processed": 0, "stopped": False}
+    stats = {"phase": 2, "total": 0, "processed": 0, "stopped": False, "failed": 0}
     
     def log(message, status="info"):
         if log_callback:
@@ -711,7 +778,7 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
             if should_stop():
                 log("⏹️ Phase 2 stopped by user", "warning")
                 stats["stopped"] = True
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
                 wb.close()
                 update_stats()
                 break
@@ -730,18 +797,27 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
                 continue
 
             log(f"[{idx}/{stats['total']}] 🔎 Fetching RB for row {r}: {ba_part}", "info")
-            rb_parts = get_rebrickable_parts(ba_part, log_callback)
+            try:
+                rb_parts = get_rebrickable_parts(ba_part, log_callback)
+            except FetchError as e:
+                # Transient failure: leave the row empty so the next run
+                # retries it, instead of recording a permanent "N/A".
+                stats["failed"] += 1
+                log(f"⚠️ {e} — will retry on the next run", "warning")
+                update_stats()
+                time.sleep(random.uniform(DELAY_MIN, DELAY_MAX))
+                continue
 
             if rb_parts:
                 for i, rb in enumerate(rb_parts[:NR_RB_COLUMNS]):
                     ws.cell(row=r, column=FIRST_RB_COLUMN + i, value=rb)
                 # Save immediately after writing data
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
             else:
                 # Mark explicitly as not found to avoid refetching each run
                 ws.cell(row=r, column=FIRST_RB_COLUMN, value="N/A")
                 # Save immediately after writing data
-                wb.save(output_file)
+                _save_workbook(wb, output_file)
 
             stats["processed"] += 1
             update_stats()
@@ -755,12 +831,12 @@ def fetch_rebrickable_mappings(output_file: Path, checkpoint_interval=CHECKPOINT
 
     except Exception as e:
         log(f"❌ Unexpected error during Phase 2: {e}. Saving progress.", "error")
-        wb.save(output_file)
+        _save_workbook(wb, output_file)
         wb.close()
         raise
 
     # Final save and close
-    wb.save(output_file)
+    _save_workbook(wb, output_file)
     wb.close()
     if not stats["stopped"]:
         log(f"✅ Phase 2 completed. Processed {stats['processed']} items. Results saved to {output_file.name}", "success")

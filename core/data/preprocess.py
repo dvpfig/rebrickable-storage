@@ -109,6 +109,27 @@ def _to_int(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series.astype(str).str.strip().str.replace(",", "."), errors="coerce").fillna(0).astype(int)
 
 
+def parse_quantities(series: pd.Series, label: str, *, allow_zero: bool) -> pd.Series:
+    """Parse a Quantity column strictly.
+
+    Rebrickable quantities are whole numbers. Garbage, fractions like 2.9
+    and negatives used to be silently coerced (2.9 -> 2, -3 cancelling +3
+    during aggregation, parts vanishing). Reject them with the offending
+    values named instead. Spreadsheet artefacts like "4.0" are fine.
+    """
+    numeric = pd.to_numeric(
+        series.astype(str).str.strip().str.replace(",", "."), errors="coerce")
+    bad = numeric.isna() | (numeric % 1 != 0) | (numeric < 0) | (
+        (numeric == 0) if not allow_zero else False)
+    if bad.any():
+        examples = ", ".join(repr(v) for v in series[bad].astype(str).head(5))
+        rule = "non-negative" if allow_zero else "positive"
+        raise ValueError(
+            f"File {Path(str(label)).name} has invalid quantities ({examples}). "
+            f"Quantities must be {rule} whole numbers.")
+    return numeric.astype(int)
+
+
 def _is_true(series: pd.Series) -> pd.Series:
     return series.astype(str).str.strip().str.lower().isin(["true", "1", "yes", "t", "y"])
 
@@ -138,6 +159,11 @@ def validate_collection_csv(file):
         )
     if len(df) == 0:
         return False, "The file contains no parts.", [], 0
+    quantity_col = next(c for c in df.columns if c.strip().title() == "Quantity")
+    try:
+        parse_quantities(df[quantity_col], "collection", allow_zero=True)
+    except ValueError as e:
+        return False, str(e), [], 0
     return True, "", warnings, len(df)
 
 
@@ -164,7 +190,7 @@ def load_wanted_files(files, exclude_spares: bool = False):
         out = pd.DataFrame({
             "Part": df["Part"].astype(str).str.strip(),
             "Color": _normalize_id(df["Color"]),
-            "Quantity_wanted": _to_int(df["Quantity"]),
+            "Quantity_wanted": parse_quantities(df["Quantity"], file_label(file), allow_zero=False),
         })
         dfs.append(out[out["Part"] != ""])
     if not dfs:
@@ -196,7 +222,7 @@ def load_collection_files(files):
         out = pd.DataFrame({
             "Part": df["Part"].astype(str).str.strip(),
             "Color": _normalize_id(df["Color"]),
-            "Quantity": _to_int(df["Quantity"]),
+            "Quantity": parse_quantities(df["Quantity"], label, allow_zero=True),
             "Location": location,
             "Second_location": notes,
         })
@@ -208,6 +234,7 @@ def load_collection_files(files):
         collection.groupby(["Part", "Color", "Location"], as_index=False, sort=False)
         .agg(Quantity=("Quantity", "sum"), Second_location=("Second_location", "first"))
     )
+    collection = collection[collection["Quantity"] > 0]
     collection = collection[["Part", "Color", "Quantity", "Location", "Second_location"]]
     collection["Location"] = collection["Location"].replace("", pd.NA)
     return collection
@@ -235,6 +262,7 @@ def merge_wanted_collection(wanted, collection, rb_to_similar_mapping=None):
     wanted["Part"] = wanted["Part"].astype(str).str.strip()
     wanted["Color"] = _normalize_id(wanted["Color"])
     wanted = wanted.groupby(["Part", "Color"], as_index=False, sort=False)["Quantity_wanted"].sum()
+    wanted = wanted[wanted["Quantity_wanted"] > 0].reset_index(drop=True)
 
     coll = collection.copy()
     coll["Part"] = coll["Part"].astype(str).str.strip()
@@ -244,6 +272,7 @@ def merge_wanted_collection(wanted, collection, rb_to_similar_mapping=None):
         coll["Second_location"] = ""
     coll["Second_location"] = coll["Second_location"].fillna("").astype(str).str.strip()
     coll["Quantity"] = pd.to_numeric(coll["Quantity"], errors="coerce").fillna(0).astype(int)
+    coll = coll[coll["Quantity"] > 0]
     coll = (
         coll.groupby(["Part", "Color", "Location"], as_index=False, sort=False)
         .agg(Quantity=("Quantity", "sum"), Second_location=("Second_location", "first"))
@@ -278,18 +307,41 @@ def merge_wanted_collection(wanted, collection, rb_to_similar_mapping=None):
     extra_rows = []
     similar_locations = {}
     if rb_to_similar_mapping:
+        # Allocate stock, don't just report it: the same physical pieces
+        # must not be promised as "similar" to several wanted lines (or to
+        # one line while also being the exact stock of another). Exact
+        # needs reserve first, then similar allocation draws down what is
+        # left, capped at each line's remaining need. Wanted order is the
+        # deterministic allocation order.
+        pool = {key: dict(locs) for key, locs in by_part_color.items()}
+        remaining_need = {}
+        for part, color, qty_wanted in zip(wanted["Part"], wanted["Color"], wanted["Quantity_wanted"]):
+            need = int(qty_wanted)
+            for loc in sorted(pool.get((part, color), {})):
+                take = min(pool[(part, color)][loc], need)
+                pool[(part, color)][loc] -= take
+                need -= take
+            remaining_need[(part, color)] = need
         for part, color, qty_wanted in zip(wanted["Part"], wanted["Color"], wanted["Quantity_wanted"]):
             similar_parts = rb_to_similar_mapping.get(part)
-            if not similar_parts:
+            if not similar_parts or remaining_need.get((part, color), 0) <= 0:
                 continue
             per_loc = {}
-            for similar_part in similar_parts:
+            for similar_part in sorted(set(similar_parts)):
                 if similar_part == part:
                     continue
-                for loc, qty in by_part_color.get((similar_part, color), {}).items():
+                for loc in sorted(pool.get((similar_part, color), {})):
+                    if remaining_need[(part, color)] <= 0:
+                        break
+                    take = min(pool[(similar_part, color)][loc],
+                               remaining_need[(part, color)])
+                    if take <= 0:
+                        continue
+                    pool[(similar_part, color)][loc] -= take
+                    remaining_need[(part, color)] -= take
                     entry = per_loc.setdefault(loc, [[], 0])
                     entry[0].append(similar_part)
-                    entry[1] += qty
+                    entry[1] += take
             if not per_loc:
                 continue
             similar_locations[(part, color)] = set(per_loc)
