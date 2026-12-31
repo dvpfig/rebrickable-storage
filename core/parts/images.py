@@ -19,7 +19,15 @@ MAX_WORKERS = 10  # Thread pool size for parallel image fetching
 TIMEOUT = 4  # HTTP request timeout in seconds
 
 # Configure logging
+from core.infrastructure.paths import contained_path
+
 logger = logging.getLogger(__name__)
+
+
+def _part_image_path(directory: Path, part_id: str, ext: str = "png"):
+    """Cache path for a part image, or None if the part number (which comes
+    from uploaded CSVs) would escape the cache directory."""
+    return contained_path(directory, f"{part_id}.{ext}")
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 def _get_unavailable_images_file(user_data_dir: Path) -> Path:
@@ -314,12 +322,16 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
         logger.debug(f"[BA:{identifier} RB:{rb_display}] Already marked as unavailable, skipping")
         return (identifier, "", "")
 
-    local_png = cache_dir / f"{identifier}.png"
+    local_png = _part_image_path(cache_dir, identifier)
+    if local_png is None:
+        logger.warning(f"Refusing unsafe part number for image cache: {identifier!r}")
+        return (identifier, "", "")
 
     ba_missing = skip_ba  # BA-unavailable list means BA already confirmed 404
     # Try to fetch PNG from BrickArchitect URL (using BA part number) unless skip_ba is set
     if not skip_ba:
-        url = f"https://brickarchitect.com/content/parts-large/{identifier}.png"
+        from urllib.parse import quote
+        url = f"https://brickarchitect.com/content/parts-large/{quote(identifier, safe='')}.png"
         logger.info(f"[BA:{identifier} RB:{rb_display}] Attempting BrickArchitect: {url}")
         data, ba_status = fetch_image_bytes_status(url, session)
         ba_missing = ba_status == "missing"
@@ -367,7 +379,7 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
                 rb_data = fetch_image_bytes(img_url, session)
                 if rb_data:
                     # Save to Rebrickable cache (using BA part number for consistency)
-                    rb_png = cache_rb_dir / f"{identifier}.png"
+                    rb_png = _part_image_path(cache_rb_dir, identifier)
                     try:
                         cache_rb_dir.mkdir(parents=True, exist_ok=True)
                         with open(rb_png, "wb") as f:
@@ -468,19 +480,19 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
         progress_callback(0, total_parts, "Checking cache", "Starting")
     
     file_cache: Dict[str, Optional[str]] = {}
-    png_paths = {pid: cache_dir / f"{pid}.png" for pid in part_ids}
+    png_paths = {pid: p for pid in part_ids if (p := _part_image_path(cache_dir, pid))}
     
     # Also check Rebrickable cache if available
     rb_png_paths = {}
     if cache_rb_dir:
-        rb_png_paths = {pid: cache_rb_dir / f"{pid}.png" for pid in part_ids}
+        rb_png_paths = {pid: p for pid in part_ids if (p := _part_image_path(cache_rb_dir, pid))}
     
     # Also check user-uploaded images if available
     user_png_paths = {}
     user_jpg_paths = {}
     if user_uploaded_dir and user_uploaded_dir.exists():
-        user_png_paths = {pid: user_uploaded_dir / f"{pid}.png" for pid in part_ids}
-        user_jpg_paths = {pid: user_uploaded_dir / f"{pid}.jpg" for pid in part_ids}
+        user_png_paths = {pid: p for pid in part_ids if (p := _part_image_path(user_uploaded_dir, pid))}
+        user_jpg_paths = {pid: p for pid in part_ids if (p := _part_image_path(user_uploaded_dir, pid, "jpg"))}
     
     # Batch check files in priority order
     for idx, pid in enumerate(part_ids):
@@ -488,7 +500,7 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
         # another user) must win over a stale unavailable mark.
 
         # Priority 1: Check BrickArchitect cache
-        if png_paths[pid].exists():
+        if pid in png_paths and png_paths[pid].exists():
             file_cache[pid] = str(png_paths[pid])
         # Priority 2: Check Rebrickable cache
         elif pid in rb_png_paths and rb_png_paths[pid].exists():

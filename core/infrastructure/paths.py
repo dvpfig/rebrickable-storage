@@ -24,6 +24,19 @@ def safe_filename(name: str, default: str = "upload.csv") -> str:
     base = re.sub(r"[^\w .\-()\[\]]", "_", base).strip().lstrip(".")
     return base[:120] or default
 
+
+def contained_path(base: Path, *parts: str):
+    """Join ``parts`` under ``base``, or return None if the result escapes.
+
+    The containment check for any path built from user-supplied names (part
+    numbers from CSVs, progress file names, zip entry names): absolute
+    parts, ``..`` segments and symlinks pointing outside all return None
+    instead of a path outside ``base``.
+    """
+    base_resolved = Path(base).resolve()
+    candidate = base_resolved.joinpath(*(str(part) for part in parts)).resolve()
+    return candidate if candidate.is_relative_to(base_resolved) else None
+
 class Paths:
     """
     Centralized path management for the application.

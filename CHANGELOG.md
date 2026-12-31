@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Fixed
+* **Path containment.** Part numbers from uploaded CSVs, progress file names
+  and label-zip entry names can no longer escape their directory (a crafted
+  part number could previously read another user's uploaded image, a crafted
+  progress name could delete files outside the progress folder, and a
+  crafted label zip could write outside its temp directory).
 * **Transient failures are no longer recorded as permanent.** A network error
   or HTTP 5xx during the BrickArchitect sync used to checkpoint pages as done
   and write "N/A" mappings forever; failed pages/rows are now retried on the
