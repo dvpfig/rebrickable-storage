@@ -5,6 +5,7 @@ import zipfile
 import io
 from pathlib import Path
 from streamlit import cache_data
+from core.infrastructure.paths import atomic_write_bytes
 
 
 def download_colors_csv(colors_path: Path) -> bool:
@@ -33,8 +34,8 @@ def download_colors_csv(colors_path: Path) -> bool:
 
             # Extract the first CSV file
             colors_path.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(csv_files[0]) as src, open(colors_path, 'wb') as dst:
-                dst.write(src.read())
+            with zf.open(csv_files[0]) as src:
+                atomic_write_bytes(colors_path, src.read())
 
         return True
     except Exception:

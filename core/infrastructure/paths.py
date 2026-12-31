@@ -25,6 +25,35 @@ def safe_filename(name: str, default: str = "upload.csv") -> str:
     return base[:120] or default
 
 
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` atomically: temp file in the same
+    directory, fsync, then rename over the target. A crash or concurrent
+    reader never sees a truncated file - the previous content stays until
+    the new content is complete. Zero-byte cache files were previously
+    trusted as valid images/labels forever.
+    """
+    import tempfile
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    atomic_write_bytes(path, text.encode(encoding))
+
+
 def file_mtime_ns(path) -> int:
     """Modification time for cache keys: 0 when the file does not exist.
 
@@ -234,7 +263,7 @@ def save_uploadedfiles(uploadedfiles_list, user_collection_dir: Path) -> list:
         target = (user_collection_dir / name).resolve()
         if target.parent != user_collection_dir.resolve():
             continue
-        target.write_bytes(uploadedfile.getbuffer())
+        atomic_write_bytes(target, bytes(uploadedfile.getbuffer()))
         saved.append(name)
     return saved
 

@@ -18,6 +18,7 @@ from core.external.rebrickable_api import RebrickableAPI, rate_limit_remaining
 from core.auth.security import validate_csv_file, upload_limit_mb
 from core.auth.api_keys import load_api_key
 from ui.feedback import flash
+from core.infrastructure.paths import atomic_write_bytes
 
 
 def _current_sets(sm):
@@ -104,7 +105,7 @@ def render_csv_upload_section(sm) -> None:
                 errors.append(f"{uploaded_file.name}: {e}")
                 continue
             if new_sets:
-                (sm.sets_dir / source_name).write_bytes(uploaded_file.getvalue())
+                atomic_write_bytes(sm.sets_dir / source_name, uploaded_file.getvalue())
                 to_import.extend(new_sets)
 
         # Locked merge against the current file, so a concurrent session's

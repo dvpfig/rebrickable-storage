@@ -3,6 +3,7 @@ import pandas as pd
 import re
 from pathlib import Path
 import streamlit as st
+from core.infrastructure.paths import atomic_write_text
 
 
 
@@ -90,7 +91,7 @@ def create_default_custom_mapping_csv(csv_path: Path):
     }
 
     df = pd.DataFrame(default_data)
-    df.to_csv(csv_path, index=False)
+    atomic_write_text(csv_path, df.to_csv(index=False))
 
 
 
@@ -152,7 +153,7 @@ def save_custom_mapping_csv(df: pd.DataFrame, csv_path: Path):
         for col in df_to_save.columns:
             df_to_save[col] = df_to_save[col].astype(str).replace('nan', '').replace('<NA>', '')
         
-        df_to_save.to_csv(csv_path, index=False)
+        atomic_write_text(csv_path, df_to_save.to_csv(index=False))
     except Exception as e:
         st.error(f"Error saving custom mapping CSV: {e}")
 
