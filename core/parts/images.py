@@ -235,6 +235,33 @@ def precompute_location_images(collection_df_serialized: bytes, ba_mapping: dict
     return out, part_image_map, stats
     
 
+def fetch_image_bytes_status(url: str, _session: Optional[requests.Session] = None):
+    """Fetch image bytes, distinguishing a definitive 404 from a transient
+    failure. Returns (data, status): status is "ok", "missing" (HTTP 404 -
+    the image really is not there) or "error" (network/5xx/non-image -
+    worth retrying later, must not be recorded as permanently unavailable).
+    """
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    try:
+        if _session:
+            r = _session.get(url, headers=headers, timeout=TIMEOUT)
+        else:
+            r = requests.get(url, headers=headers, timeout=TIMEOUT)
+    except Exception:
+        return None, "error"
+    if r.status_code == 404:
+        return None, "missing"
+    if r.status_code == 200 and r.content:
+        content_type = (r.headers.get("Content-Type") or "").lower()
+        if content_type and not content_type.startswith("image/"):
+            return None, "error"  # e.g. an HTML error page with status 200
+        return r.content, "ok"
+    return None, "error"
+
+
 def fetch_image_bytes(url: str, _session: Optional[requests.Session] = None):
     """
     Fetch image bytes from URL, optionally using a session for connection reuse.
@@ -289,11 +316,13 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
 
     local_png = cache_dir / f"{identifier}.png"
 
+    ba_missing = skip_ba  # BA-unavailable list means BA already confirmed 404
     # Try to fetch PNG from BrickArchitect URL (using BA part number) unless skip_ba is set
     if not skip_ba:
         url = f"https://brickarchitect.com/content/parts-large/{identifier}.png"
         logger.info(f"[BA:{identifier} RB:{rb_display}] Attempting BrickArchitect: {url}")
-        data = fetch_image_bytes(url, session)
+        data, ba_status = fetch_image_bytes_status(url, session)
+        ba_missing = ba_status == "missing"
         if data:
             try:
                 with open(local_png, "wb") as f:
@@ -350,6 +379,7 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
                         pass
                 else:
                     logger.warning(f"[BA:{identifier} RB:{rb_display}] Failed to download from Rebrickable image URL")
+                    return (identifier, "", "rb_other_error")
             else:
                 # Part exists but has no image URL - mark as unavailable
                 logger.info(f"[BA:{identifier} RB:{rb_display}] Exists in Rebrickable but has no image URL - marking as unavailable")
@@ -365,13 +395,15 @@ def _fetch_single_image(identifier: str, cache_dir: Path, session: Optional[requ
             logger.warning(f"[BA:{identifier} RB:{rb_display}] Rebrickable API error: {e}")
             return (identifier, "", "rb_other_error")
         except Exception as e:
-            # Unexpected error - mark as unavailable
+            # Unexpected error - transient until proven otherwise; do not
+            # record it as permanently unavailable.
             logger.error(f"[BA:{identifier} RB:{rb_display}] Unexpected Rebrickable error: {e}")
-            unavailable_images.add(identifier)
-            return (identifier, "", "")
+            return (identifier, "", "rb_other_error")
 
-    # No API key - don't mark as unavailable, can retry
-    return (identifier, "", "no_rb_api")
+    # No API key: only a definitive BA 404 may be recorded (as
+    # BA-unavailable, to retry via Rebrickable later). A transient BA
+    # failure records nothing.
+    return (identifier, "", "no_rb_api" if ba_missing else "ba_error")
 
 
 def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: int = MAX_WORKERS, user_uploaded_dir: Optional[Path] = None, progress_callback=None, cache_rb_dir: Optional[Path] = None, api_key: Optional[str] = None, user_data_dir: Optional[Path] = None, ba_to_rb_map: Optional[Dict[str, str]] = None) -> tuple[Dict[str, str], Dict[str, int]]:
@@ -452,14 +484,9 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
     
     # Batch check files in priority order
     for idx, pid in enumerate(part_ids):
-        # Skip if already marked as fully unavailable
-        if pid in unavailable_images:
-            continue
-        
-        # Skip cache checks for BA-unavailable parts (they'll go straight to RB API)
-        if pid in ba_unavailable_images:
-            continue
-            
+        # Caches first: an image that appeared since (custom upload, sync,
+        # another user) must win over a stale unavailable mark.
+
         # Priority 1: Check BrickArchitect cache
         if png_paths[pid].exists():
             file_cache[pid] = str(png_paths[pid])
@@ -478,10 +505,13 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
     
     # Separate cached and uncached parts (excluding unavailable)
     cached_results = {pid: path for pid, path in file_cache.items() if path}
+    for pid in cached_results:
+        unavailable_images.discard(pid)
+        ba_unavailable_images.discard(pid)
     uncached_parts = [pid for pid in part_ids if pid not in cached_results and pid not in unavailable_images and pid not in ba_unavailable_images]
     
     # BA-unavailable parts that have an API key go straight to RB API
-    ba_unavail_with_api = [pid for pid in part_ids if pid in ba_unavailable_images and pid not in unavailable_images and api_key]
+    ba_unavail_with_api = [pid for pid in part_ids if pid in ba_unavailable_images and pid not in unavailable_images and pid not in cached_results and api_key]
     
     if progress_callback:
         unavailable_count = len([pid for pid in part_ids if pid in unavailable_images])
@@ -494,6 +524,8 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
         progress_callback(len(cached_results), total_parts, status_msg, "Cache check complete")
     
     if not uncached_parts and not ba_unavail_with_api:
+        _save_unavailable_images(unavailable_images, user_data_dir)
+        _save_ba_unavailable_images(ba_unavailable_images, user_data_dir)
         return cached_results, stats
     
     # Fetch uncached images in parallel (Priority 4 & 5: Download from BA or RB)
@@ -538,6 +570,8 @@ def get_cached_images_batch(part_ids: List[str], cache_dir: Path, max_workers: i
                 elif source == "rb_rate_limit":
                     stats["rb_rate_limit_errors"] += 1
                 elif source == "rb_other_error":
+                    stats["rb_other_errors"] += 1
+                elif source == "ba_error":
                     stats["rb_other_errors"] += 1
                 elif source == "no_rb_api":
                     stats["no_rb_api"] += 1
@@ -920,7 +954,6 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
     missed_at = _RB_ON_DEMAND_MISSES.get(rb_part_num)
     if missed_at and time.time() - missed_at < _RB_MISS_TTL:
         return None
-    _RB_ON_DEMAND_MISSES[rb_part_num] = time.time()
 
     try:
         from core.external.rebrickable_api import RebrickableAPI
@@ -929,6 +962,8 @@ def fetch_rb_image_on_demand(rb_part_num: str, cache_rb_dir: Path, api_key: Opti
         part_info = api_client.get_part_info(rb_part_num)
 
         if part_info is None or not part_info.get("part_img_url"):
+            # Definitive: no such part / no image - remember for the TTL.
+            _RB_ON_DEMAND_MISSES[rb_part_num] = time.time()
             return None
 
         img_data = fetch_image_bytes(part_info["part_img_url"])
