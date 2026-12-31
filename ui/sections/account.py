@@ -246,7 +246,7 @@ def render_ba_sync(ctx) -> None:
                                 labels_filter_mode = "all"
 
                         with st.spinner("Downloading BA labels..."):
-                            stats = download_ba_labels(
+                            download_ba_labels(
                                 mapping_path=paths.mapping_path,
                                 cache_labels_dir=paths.cache_labels,
                                 timeout=10,
@@ -316,7 +316,7 @@ def render_ba_sync(ctx) -> None:
                                 images_filter_mode = "all"
 
                         with st.spinner("Downloading BA images..."):
-                            stats = download_ba_images(
+                            download_ba_images(
                                 mapping_path=paths.mapping_path,
                                 cache_images_dir=paths.cache_images,
                                 timeout=10,
@@ -396,7 +396,7 @@ def render_ba_sync(ctx) -> None:
                     output_file = paths.resources_dir / f"base_part_mapping_{timestamp}.xlsx"
 
                     with st.spinner("Fetching BA parts..."):
-                        stats = fetch_all_ba_parts(
+                        fetch_all_ba_parts(
                             output_file=output_file,
                             start_page=1,
                             log_callback=progress_callback_parts,
@@ -453,7 +453,7 @@ def render_ba_sync(ctx) -> None:
                         st.info(f"📂 Updating file: {latest_file.name}")
 
                         with st.spinner("Fetching Rebrickable mappings..."):
-                            stats = fetch_rebrickable_mappings(
+                            fetch_rebrickable_mappings(
                                 output_file=latest_file,
                                 checkpoint_interval=50,
                                 log_callback=progress_callback_mappings,

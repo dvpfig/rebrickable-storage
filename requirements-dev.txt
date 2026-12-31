@@ -1,0 +1,5 @@
+# Development / CI dependencies. Install with:
+#   pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8,<10
+ruff>=0.8

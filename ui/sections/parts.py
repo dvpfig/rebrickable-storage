@@ -270,7 +270,7 @@ def render_precompute_images(ctx, collection_files_stream) -> None:
                                 col.markdown(f"• {table_data[i + j]}")
 
                     st.markdown("---")
-                    st.info(f"💡 **Tip:** Use the **Custom Images** section in the sidebar to upload images for these parts.")
+                    st.info("💡 **Tip:** Use the **Custom Images** section in the sidebar to upload images for these parts.")
 
             # Display missing parts (not yet confirmed unavailable)
             if missing_not_unavailable:
@@ -367,7 +367,7 @@ def render_precompute_images(ctx, collection_files_stream) -> None:
                     if not _p2_api_key:
                         st.warning("⚠️ No Rebrickable API key configured. Add it in the sidebar (🔑 Rebrickable API Key).")
                     else:
-                        st.info(f"💡 **Tip:** These images will be fetched in batch if included in a Wanted Parts list in page 'Find Wanted Parts'.")
+                        st.info("💡 **Tip:** These images will be fetched in batch if included in a Wanted Parts list in page 'Find Wanted Parts'.")
 
         # Show parts without locations
         parts_without_location = st.session_state.get("precompute_parts_without_location", [])
@@ -390,7 +390,7 @@ def render_precompute_images(ctx, collection_files_stream) -> None:
                             col.markdown(f"• {parts_without_location[i + j]}")
 
                 st.markdown("---")
-                st.info(f"💡 **Tip:** Assign locations to these parts in your CSV files to include them in image precompute and label generation.")
+                st.info("💡 **Tip:** Assign locations to these parts in your CSV files to include them in image precompute and label generation.")
 
         # Add buttons for recompute and reset unavailable
         col_btn1, col_btn2 = st.columns(2)

@@ -355,7 +355,6 @@ class LbxMerger:
 
             # Calculate bounding box and resize text objects
             min_x, max_x = self.calculate_label_bounds(objects, resize_text=True)
-            label_width = max_x - min_x
 
             # Calculate shift: move label so its leftmost point starts at current_x
             shift = current_x - min_x

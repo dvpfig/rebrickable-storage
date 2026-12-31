@@ -4,11 +4,10 @@ Security utilities for the application.
 Handles input sanitization, file validation, and audit logging.
 """
 import html
-import json
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, Any
+from typing import Optional
 import streamlit as st
 
 
@@ -259,10 +258,17 @@ def validate_csv_file(uploaded_file, max_size_mb: float = None) -> tuple[bool, s
     Args:
         uploaded_file: Streamlit UploadedFile object
         max_size_mb: Maximum file size in megabytes
-        
+                     (default: MAX_FILE_SIZE_MB env var, else 1 MB)
+
     Returns:
         Tuple of (is_valid, error_message)
     """
+    if max_size_mb is None:
+        import os
+        try:
+            max_size_mb = float(os.getenv("MAX_FILE_SIZE_MB", "1.0"))
+        except ValueError:
+            max_size_mb = 1.0
     # Check file size
     max_size_bytes = int(max_size_mb * 1024 * 1024)
     if uploaded_file.size > max_size_bytes:

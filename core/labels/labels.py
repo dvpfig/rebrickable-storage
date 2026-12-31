@@ -110,7 +110,7 @@ def organize_labels_by_location(
                         try:
                             shutil.copy2(source_file_path, dest_file_path)
                             files_copied_count += 1
-                        except Exception as e:
+                        except Exception:
                             # Log error but continue
                             pass
                     
@@ -133,7 +133,7 @@ def organize_labels_by_location(
                         merged_files_count += 1
                     else:
                         merge_failures_count += 1
-                except Exception as e:
+                except Exception:
                     # Log error but continue
                     merge_failures_count += 1
         
@@ -195,7 +195,7 @@ def generate_collection_labels_zip(
             )
             
             if zip_bytes and stats['locations_count'] > 0:
-                st.success(f"✅ Successfully generated labels zip file!")
+                st.success("✅ Successfully generated labels zip file!")
                 
                 # Build statistics message based on output mode
                 mode_display = "Both individual and merged files" if stats['output_mode'] == "both" else "Merged files only"

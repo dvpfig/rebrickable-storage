@@ -127,6 +127,19 @@ resources/                    # shared reference data
 
 Issues and pull requests are welcome: fork, create a branch, open a PR.
 
+Run the checks CI runs before pushing:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+Tests live in `tests/` and cover the core logic (CSV loading/matching, sets,
+mapping rules, upload validation, progress maths) without network or real
+user data. CI (`.github/workflows/ci.yml`) also builds the Docker image and
+smoke-tests its health endpoint on every push to `main` and every PR.
+
 ## License
 
 GNU General Public License v3.0 – see [LICENSE](LICENSE).

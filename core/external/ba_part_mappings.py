@@ -22,7 +22,6 @@ from bs4 import BeautifulSoup
 import openpyxl
 import time
 import random
-import os
 from pathlib import Path
 from datetime import datetime
 
@@ -830,11 +829,11 @@ if __name__ == "__main__":
     # Check command line arguments
     if len(sys.argv) > 1:
         if sys.argv[1] == "phase1":
-            print(f"📝 Running Phase 1 only: Fetching BA parts")
+            print("📝 Running Phase 1 only: Fetching BA parts")
             print(f"📝 Output file: {OUTPUT_FILE}")
             fetch_all_ba_parts(OUTPUT_FILE)
         elif sys.argv[1] == "phase2":
-            print(f"📝 Running Phase 2 only: Fetching Rebrickable mappings")
+            print("📝 Running Phase 2 only: Fetching Rebrickable mappings")
             latest_file = find_latest_mapping_file(SCRIPT_DIR)
             if latest_file:
                 print(f"📝 Updating file: {latest_file}")
