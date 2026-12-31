@@ -21,11 +21,12 @@ mkdir -p /srv/appdata/rebrickable-storage/{user_data,cache,resources}
 ```env
 APP_DATA_LOCATION=/srv/appdata
 # python -c "import secrets; print(secrets.token_urlsafe(32))"
-COOKIE_SECRET_KEY=change-me
+COOKIE_SECRET_KEY=<paste output of the command above>
 # users allowed to change shared resources (comma separated)
 ADMIN_USERS=you@example.com
 # optional
-#CREATE_DEMO_USER=false
+#CREATE_DEMO_USER=true    # only for a public demo instance
+#ALLOW_REGISTRATION=false # close registration once your users exist
 #SESSION_TIMEOUT_MINUTES=90
 #MAX_FILE_SIZE_MB=1.0
 #MAX_LOGIN_ATTEMPTS=5
@@ -52,8 +53,9 @@ The container has a health check on `/_stcore/health`.
 
 ## 4. First start
 
-* A `demo` / `demo123` account is created unless `CREATE_DEMO_USER=false`.
-  On a public server, disable it or remove the user from `user_data/auth_config.yaml`.
+* No demo account is created unless `CREATE_DEMO_USER=true`. (Installations
+  from before this change may still have a `demo` user in
+  `user_data/auth_config.yaml` - remove it there if you do not want it.)
 * Register your own account and add it to `ADMIN_USERS`.
 * As admin, open **My Account → BrickArchitect Sync** and run Step 1 and Step 2 once to
   create the mapping file (or copy an existing `base_part_mapping_*.xlsx` to `resources/`).

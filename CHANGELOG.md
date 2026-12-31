@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security (breaking defaults - check your configuration)
+* **Admins:** empty `ADMIN_USERS` now means *nobody* is an admin (previously every
+  registered user except `demo`). Set `ADMIN_USERS` to your username to keep
+  shared-resource updates (BrickArchitect sync, colours, custom mapping) working.
+* **Demo account:** no longer created by default; opt in with `CREATE_DEMO_USER=true`.
+  Existing installations keep their `demo` user until removed from
+  `user_data/auth_config.yaml`.
+* **Cookie key:** placeholder `COOKIE_SECRET_KEY` values from the example files are
+  rejected, production requires at least 32 characters, and the environment key is no
+  longer copied into `auth_config.yaml` (so it stays out of data backups).
+* **Registration:** new `ALLOW_REGISTRATION=false` closes sign-ups once your users exist.
+
 ## v0.11.0 – 2026-12
 
 Usability, speed and robustness release, based on a full review of the app on Streamlit 1.68.

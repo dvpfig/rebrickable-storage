@@ -27,10 +27,12 @@ services:
       - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-90}
       - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-1.0}
       # Comma separated usernames allowed to change shared resources
-      # (mapping database, custom mapping rules, colors). Empty = all except "demo".
+      # (mapping database, custom mapping rules, colors). Empty = nobody.
       - ADMIN_USERS=${ADMIN_USERS:-}
-      # Set to false to not create the public demo/demo123 account on first start
-      - CREATE_DEMO_USER=${CREATE_DEMO_USER:-true}
+      # Set to true only on a demo instance to create the public demo/demo123 account
+      - CREATE_DEMO_USER=${CREATE_DEMO_USER:-false}
+      # Set to false to close registration once your users exist
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
       # Brute-force protection
       - MAX_LOGIN_ATTEMPTS=${MAX_LOGIN_ATTEMPTS:-5}
       - LOGIN_LOCKOUT_MINUTES=${LOGIN_LOCKOUT_MINUTES:-15}
